@@ -13,11 +13,13 @@ import type {TimeContext} from './time-context.ts';
 import {loadUqlExecutorFactory} from './uql-executor.ts';
 import {resolveDialect} from './dialect.ts';
 import {renderDiagnostics,type AnswerChart,type LineChartData,type CategoryFilter,type CheckedInteraction} from '@local/dari-core';
-import {describeInteractions,devicePolicy} from './interaction-manifest.ts';
+import {describeInteractions,columnPolicies} from './interaction-manifest.ts';
 import {validTableOptions,type TableOptions} from './table-page.ts';
 import {deviceActions,snapshot} from './device-actions.ts';
 import type {DevicePlan,DeviceSelection,DevicePage} from './device-query.ts';
-import type {ProfileSelection} from './device-profile.ts';
+import type {Address as ProfileSelection,NavDetail} from './navigation-types.ts';
+import {profileTitle} from './entity-catalog.ts';
+import type {TableProfiles} from './table-profiles.ts';
 import type {TablePlan,TablePage,TableBlock} from './table-page.ts';
 import {bindRange,viewActions,type DateRange,type Rebind} from './view-actions.ts';
 
@@ -99,7 +101,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   onClose=>new PluginWorker('',remote,onClose,true));
  const submitQueues=new Map<string,Promise<unknown>>();
  let pendingSubmits=0;
- function submit(env:ReturnType<typeof environment>,request:{source:string;method:string;context:unknown;clientTimeZoneStatus:unknown;selection?:DeviceSelection;profile?:ProfileSelection;table?:TablePlan;page?:number;rebind?:Rebind},signal?:AbortSignal){
+ function submit(env:ReturnType<typeof environment>,request:{source:string;method:string;context:unknown;clientTimeZoneStatus:unknown;enableDrill?:boolean;selection?:DeviceSelection;profile?:ProfileSelection;table?:TablePlan;page?:number;rebind?:Rebind},signal?:AbortSignal){
   if(options.config?.service)return worker(env.entry.settings.dataFile??'',env.entry.settings.model).request(request);
   signal?.throwIfAborted();
   if(closed||pendingSubmits>=maxConcurrentExecutions+32)throw Error('DARI submit queue is unavailable');
@@ -107,7 +109,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   const previous=submitQueues.get(env.key);
   const task=(previous?.catch(()=>{})??Promise.resolve()).then(async()=>{
    signal?.throwIfAborted();
-   const proofs=await modelRequest(env.entry,{method:'prepare',source:request.source,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextPhase:'submit',selection:request.selection,profile:request.profile,table:request.table,page:request.page},signal);
+   const proofs=await modelRequest(env.entry,{method:'prepare',source:request.source,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextPhase:'submit',enableDrill:request.enableDrill,selection:request.selection,profile:request.profile,table:request.table,page:request.page},signal);
    signal?.throwIfAborted();
    if(closed)throw Error('DARI tools disposed');
    return execution.request({...request,proofs,model:env.entry.settings.model,database:needsDataFile?env.entry.settings.dataFile:undefined},signal);
@@ -178,7 +180,21 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
     try{
      const name=deliveryId+'-interaction.json';
      const session=exec.agent!.session;
-     const enabled=!!(stamp&&(figures.some(block=>block.plan)||blocks.some(block=>block.plan))&&options.drillEnabled?.(exec));
+     const enabled=!!(stamp&&(figures.some(block=>block.plan)||blocks.some(block=>block.plan||block.profiles))&&options.drillEnabled?.(exec));
+     // Derive child tickets only on a successful read, scoped to the original
+     // table or chart. The identity, kind and relation never cross the wire.
+     function registerProfile(chartId:string,profile:ProfileSelection):string{
+      if(!stamp||!enabled)throw Error('Profiles unavailable');
+      return views.register({session,stamp,deliveryId,chartId},'profile',async(_,s)=>{
+       const {title,fields,note,links=[]}:NavDetail=await submit(env,{...request,method:'profile',profile},s);
+       s.throwIfAborted();
+       if(links.length>128)throw Error('Too many related actions');
+       return {title,fields:fields.map(({label,value})=>({label,value})),...(note&&{note}),
+        ...(links.length&&{links:links.map(({label,group,target,fieldIndex})=>({
+         label,...(group&&{group}),...(fieldIndex!==undefined&&{fieldIndex}),profileId:registerProfile(chartId,target)
+        }))})};
+      });
+     }
      async function bindChart(data:LineChartData&{id:string},imageHref:string,input:Plan|undefined,signal?:AbortSignal,previous?:string):Promise<Record<string,unknown>>{
       const {id,title,unit}=data;
       const rows=data.rows.map(({category,series,value},i)=>({category,series,value,...input?.evidence?.[i]}));
@@ -208,16 +224,16 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
         if('sites' in page){
          const sites=page.sites.map((row,i)=>{
           const child=page.internalSelections?.[i];
-          return child?{...row,childrenId:views.register(identity,'children',(_,s)=>loadDetail(child,s))}:row;
+          if(child)return {...row,childrenId:views.register(identity,'children',(_,s)=>loadDetail(child,s))};
+          const tenant=page.internalTenants?.[i];
+          return tenant?{...row,profileId:registerProfile(id,{domain:'site',tenant,id:row.id})}:row;
          });
          return {sites,truncated:page.truncated,...navigation};
         }
         const devices=page.devices.map((row,i)=>{
          const tenant=page.internalTenants?.[i];
          if(!tenant||!domain)return row;
-         const profile={domain,tenant,id:row.id};
-         return {...row,profileId:views.register(identity,'profile',(_,signal)=>
-          submit(env,{...request,method:'profile',profile},signal))};
+         return {...row,profileId:registerProfile(id,{domain,tenant,id:row.id})};
         });
         return {devices,truncated:page.truncated,...navigation};
       }
@@ -272,36 +288,46 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
      const used=new Set<number>();
      const targets=new Map<string,{targets:string[];labels:string[];dimension:string;explicit:string[]}>();
      const dimensions=new Map<string,string>();
-     for(const {ordinal,original,total,preview,plan:table,filters=[],entity=[],keys=[]} of blocks.slice(0,16)){
+     for(const {ordinal,original,total,preview,plan:table,profiles,filters=[],entity=[],keys=[]} of blocks.slice(0,16)){
       if(!ordinal||!Number.isSafeInteger(ordinal)||ordinal<1||ordinal>16||used.has(ordinal)||!original)continue;
       used.add(ordinal);
       const id='table_'+ordinal;
+      let policies:ReturnType<typeof columnPolicies>|undefined;
+      function bindProfiles({internalEntities:columns=[]}:TableProfiles,exportOnly=false){
+       if(!enabled||!stamp)return {};
+       policies??=columnPolicies(entity,columns,keys,notices);
+       const result:Record<string,unknown>={};
+       const entries=columns.flatMap(({domain,index,ids,kind})=>{
+        const policy=policies!.get(index);
+        if(!policy?.enabled)return [];
+        if(policy.declared)declared.add(id+'.'+index);
+        const {site,tenantInfo,alarms}=policy;
+        const flags=domain==='device'?{site,tenantInfo,alarms,kind}:{};
+        if(site)result.site=true;
+        if(tenantInfo)result.tenantInfo=true;
+        if(alarms)result.alarms=true;
+        const tickets=new Map<string,string>();
+        return [{column:index,type:domain,label:'查看'+profileTitle(domain),ids:ids.map(key=>{
+         if(!key||exportOnly)return null;
+         if(!tickets.has(key))tickets.set(key,registerProfile(id,{domain,id:key,...flags}));
+         return tickets.get(key)!;
+        })}];
+       });
+       if(entries.length)result.entities=entries;
+       return result;
+      }
       // Keep independently authorized detail queries. A failed page lookup must
       // never suppress other tables or widen a grouped or explicitly limited query.
       if(enabled&&stamp&&table){
        try{
         const allowed=filters.filter(f=>charts.some(c=>c.id===f.chartId&&c.kind==='figure'));
         const identity={session,stamp,deliveryId,chartId:id};
-        let policy:ReturnType<typeof devicePolicy>|undefined;
         const readPage=async(page:number,signal?:AbortSignal,filter?:TablePlan['filter'],search?:string,options:TableOptions={})=>{
          if(!validTableOptions(options))throw Error('Invalid table controls');
          const {exportOnly,...query}=options;
-         const data:TablePage=await submit(env,{...request,method:'page',table:{...table,...query,filter,search,internalDevices:true},page},signal);
-         const {internalDevices,internalProfileColumn,...visible}=data;
-         if(!internalDevices||internalProfileColumn===undefined||data.facet){
-          if(entity.length&&!policy&&!data.facet)notices.push('未找到可验证的设备身份，已保留表格。');
-          return visible;
-         }
-         policy??=devicePolicy(entity,keys[internalProfileColumn],notices);
-         if(!policy.enabled)return visible;
-         const {site,tenantInfo,alarms}=policy;
-         if(policy.declared)declared.add(id);
-         const profileIds=internalDevices.map(item=>{
-          if(!item||exportOnly)return null;
-          const profile:ProfileSelection={domain:'device',id:item.id,site,tenantInfo,alarms};
-          return views.register(identity,'profile',(_,s)=>submit(env,{...request,method:'profile',profile},s));
-         });
-         return {...visible,profileColumn:internalProfileColumn,profileIds,...(site?{site}:{}),...(tenantInfo?{tenantInfo}:{}),...(alarms?{alarms}:{})};
+         const data:TablePage=await submit(env,{...request,method:'page',table:{...table,...query,filter,search,internalProfiles:true},page},signal);
+         const {internalEntities,internalDevices,internalProfileColumn,internalAlarms,internalAlarmColumn,...visible}=data;
+         return data.facet?visible:{...visible,...bindProfiles(data,exportOnly)};
         };
         const first=await readPage(0,exec.signal);
         if(first?.total!==total||snapshot(env.entry)!==stamp)throw Error('Stale table');
@@ -341,6 +367,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
       if(preview&&preview.rows.length<=total){
        const {headers,rows,locale,localized}=preview;
        tables.push({id,original,snapshot:true,page:0,total:rows.length,headers,rows,
+        ...(profiles&&stamp&&snapshot(env.entry)===stamp?bindProfiles(profiles):{}),
         ...(preview.columns?{columns:preview.columns,typedRows:preview.typedRows}:{}),
         ...(total>rows.length?{matchedTotal:total}:{}),...(locale&&localized?{locale,localized}:{})});
       }

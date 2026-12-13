@@ -19,7 +19,7 @@ const payload = {
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 // Replay one immutable message. Flush effects only after the pending DOM ref is attached.
-function client({ message = source, text = answer, json = JSON.stringify(payload), adapter = true, mount, draft, chat } = {}) {
+function client({ message = source, text = answer, json = JSON.stringify(payload), adapter = true, mount, draft, chat, reply = {} } = {}) {
   let plugin, definition, view, cursor, tree, report, destroyed = 0;
   const requests = [], hooks = [], effects = [], cleanup = [], timers = new Set(), mounts = [];
   const React = {
@@ -50,7 +50,7 @@ function client({ message = source, text = answer, json = JSON.stringify(payload
     async fetch(url, options) {
       requests.push({ url: new URL(url), ...options });
       const body = requests.length === 1 ? text : json;
-      return { ok: true, text: async () => body, json: async () => ({}) };
+      return { ok: true, text: async () => body, json: async () => reply };
     },
   };
   if (adapter) context.__DARI_LINE_UI__ = {
@@ -741,6 +741,7 @@ test('independent category selections intersect only on common targets and prese
   const [first] = payload.tables;
   first.columns = [{type:'string'}];
   first.profileIds = ['profile-a'];
+  first.alarmIds = ['alarm-a'];
   const ui = client({ text, json: JSON.stringify(payload) });
   await ui.flush();
   const [bar, a, pie, b] = ui.mounts.map(m => m.host);
@@ -763,7 +764,47 @@ test('independent category selections intersect only on common targets and prese
   assert.equal(selected.chartId,'chart_1');
   assert.ok(ui.requests.at(-1).signal.aborted);
   await a.view('profile-a',{action:'profile'},signal);
+  await a.view('alarm-a',{action:'profile'},signal);
+  await assert.rejects(b.view('alarm-a',{action:'profile'},signal));
   await assert.rejects(b.view('profile-a',{action:'profile'},signal));
+  ui.dispose();
+});
+
+test('a local table can open only its delivered profiles, never fetch a page', async () => {
+  const { text, payload } = linkedAnswer();
+  const table = payload.tables[0];
+  table.snapshot = true;
+  delete table.actionId;
+  delete table.links;
+  table.alarmIds = Array(109).fill(null).concat('alarm-110');
+  const ui = client({ text, json: JSON.stringify(payload) });
+  await ui.flush();
+  const { signal } = new AbortController();
+  const a = ui.mounts.find(m => m.data.table?.id === table.id).host;
+  await a.view('alarm-110',{action:'profile'},signal);
+  await assert.rejects(a.view('forged',{action:'profile'},signal));
+  await assert.rejects(a.view('alarm-110',{action:'page',page:0},signal));
+  ui.dispose();
+});
+
+test('both endpoints and subsequent profile tickets stay scoped to their parent table', async () => {
+  const { text, payload } = linkedAnswer();
+  payload.tables[0].entities = ['left','right'].map((id,column) => ({
+    column,type:'device',label:'查看设备档案',ids:[id]
+  }));
+  const reply = {title:'设备',fields:[],links:[{label:'网络端口',profileId:'ports'}]};
+  const ui = client({text,json:JSON.stringify(payload),reply});
+  await ui.flush();
+  const [,a,,b] = ui.mounts.map(m => m.host);
+  const { signal } = new AbortController();
+  const open = (host,id) => host.view(id,{action:'profile'},signal);
+  await assert.rejects(open(a,'ports'));
+  await open(a,'left');
+  await open(a,'right');
+  await open(a,'ports');
+  await assert.rejects(open(b,'ports'));
+  await assert.rejects(open(b,'right'));
+  await assert.rejects(a.view('ports',{action:'profile',id:'other'},signal));
   ui.dispose();
 });
 

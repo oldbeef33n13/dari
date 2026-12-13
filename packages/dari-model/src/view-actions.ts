@@ -90,14 +90,15 @@ export function rebindDates(input:Rebind){
 // Opaque, short-lived UI actions. Browser input never supplies dataset names,
 // tenant or device keys, model parameters, source, paths or SQL.
 export function viewActions(workspace:(s:SessionLike)=>WorkspaceEntry){
- // One point can expose 110 profiles. Their churn must not eject date/paging actions.
+ // Allow a delivery with 16 snapshots, each with multiple navigable columns.
+ // Profile churn must not eject date/paging actions.
  const general=new Map<string,Ticket>(),profiles=new Map<string,Ticket>();
  const registry=(kind:Handler['kind'])=>kind==='profile'||kind==='children'?profiles:general;
  function register(identity:Identity,kind:Handler['kind'],run:Handler['run']){
   const tickets=registry(kind);
   const now=Date.now();
   for(const [id,t] of tickets){if(t.expires>now)break;tickets.delete(id);}
-  if(tickets.size>=(tickets===profiles?4096:128))tickets.delete(tickets.keys().next().value!);
+  if(tickets.size>=(tickets===profiles?32768:128))tickets.delete(tickets.keys().next().value!);
   const actionId=randomUUID();
   tickets.set(actionId,{...identity,kind,run,expires:now+30*60*1000});
   return actionId;

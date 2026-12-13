@@ -38,6 +38,10 @@ DSH Web 可从普通稿件推导下钻目标。在 IC 的 SQLite 工作区，设
 
 同一数据用于多张图时，给目标组件一个唯一的 `view="trend"`，用 `on daily.cpu in trend` 限定本图。默认仅使用指定目标。希望首选站点且保留其他可用分组时写 `drill_down(by: ic::SITE, mode: prefer);`。用户要求先按站点再看网络设备时写 `drill_path(by: [ic::SITE, ic::NETWORK_DEVICE]);`。同一指标、同一范围只写一条下钻规则。用 `mode: off` 关闭该范围的对应动作。不要为基础操作声明交互。
 
+告警明细优先投影 `a.alarm_name`、`a.alarm_csn`。展示设备名称时优先使用台账名称或 `a.alarm_source_name`，可同时保留 `a.main_device_id`。管理对象 `a.managed_object_name` 可能是部件，应标注为告警对象。唯一标识可在 `columns` 隐藏。身份核实后，点击告警名称查看这条告警，点击设备名称查看设备档案。两项默认生效。按名称汇总时保留原分组口径。
+
+在 Answer 的表格中直接投影站点、租户、设备、部件、端口或物理链路的名称，服务会为可核实身份的列自动提供详情和后续关联。物理链路保留 A、Z 端设备与端口各自的原始名称，或用同一条件的 case_when 表达本端和对端。不要拼接链接、从名称猜身份或改写用户要求的分组。仅按名称汇总时不要承诺能跳到单条记录。需要单独禁用某一列时，在对应字段上声明 open_profile(mode: off)。
+
 设备清单中用原始设备名称列承载档案入口。若用户要求在档案中查看所属站点或当前告警摘要，使用下例，`devices.name` 对应实际投影，`inventory` 对应 `Table(view="inventory",data=devices,...)`。
 
 ```text

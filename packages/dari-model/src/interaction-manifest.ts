@@ -42,6 +42,29 @@ export function devicePolicy(rules:CheckedInteraction[],field:string|undefined,n
  return policy;
 }
 
+// One action per proven column. A view override only changes that column,
+// including when a physical link presents two independent device names.
+export function columnPolicies(rules:CheckedInteraction[],columns:{index:number;domain:string}[],keys:string[],notices:string[]){
+ const policies=new Map<number,EntityPolicy>();
+ for(const {index,domain} of columns){
+  const field=keys[index],applicable=rules.filter(r=>r.field===field);
+  if(domain==='device'){
+   policies.set(index,devicePolicy(applicable,field,notices));
+   continue;
+  }
+  const choices=applicable.filter(r=>r.kind==='open_profile');
+  if(choices.length!==applicable.length)notices.push('交互未启用。此对象未登记所指定的关联动作。');
+  const scoped=choices.filter(r=>r.view);
+  const selected=scoped.length?scoped:choices;
+  const enabled=!selected.some(r=>r.mode==='off');
+  if(!enabled&&selected.some(r=>r.mode!=='off'))notices.push('同一视图上的档案动作声明冲突，已停用这一项。');
+  policies.set(index,{enabled,declared:!!selected.length});
+ }
+ if(rules.some(r=>!columns.some(c=>keys[c.index]===r.field)))
+  notices.push('交互未启用。请将动作绑定到能核实身份的名称列。');
+ return policies;
+}
+
 // Build this list from actual deliveries, after all model preflights and
 // fallback decisions. Never expose query symbols, values, plans or tickets.
 export function describeInteractions(charts:Record<string,unknown>[],tables:Record<string,unknown>[],declared:Set<string>){
@@ -58,12 +81,17 @@ export function describeInteractions(charts:Record<string,unknown>[],tables:Reco
    {kind:'filter',label:'按列筛选',origin:'default'}
   );
   actions.push({kind:'export',label:Array.isArray(table.columns)?'导出匹配结果':'导出当前页',origin:'default'});
-  if(table.profileColumn!==undefined){
-   actions.push({kind:'open_profile',label:'查看设备档案',origin:declared.has(id)?'declared':'inferred'});
-   if(table.site)actions.push({kind:'navigate',label:'查看所属站点',origin:'declared'});
-   if(table.tenantInfo)actions.push({kind:'navigate',label:'查看所属租户',origin:'declared'});
-   if(table.alarms)actions.push({kind:'action',label:'查看当前告警摘要',origin:'declared'});
+  if(Array.isArray(table.entities)){
+   const available=new Map<string,Origin>();
+   for(const {label,column} of table.entities){
+    const explicit=declared.has(id+'.'+column);
+    if(!available.has(label)||explicit)available.set(label,explicit?'declared':'inferred');
+   }
+   for(const [label,origin] of available)actions.push({kind:'open_profile',label,origin});
   }
+  if(table.site)actions.push({kind:'navigate',label:'查看所属站点',origin:'declared'});
+  if(table.tenantInfo)actions.push({kind:'navigate',label:'查看所属租户',origin:'declared'});
+  if(table.alarms)actions.push({kind:'action',label:'查看当前告警摘要',origin:'declared'});
   blocks.push({id,coverage,total:Number(table.total),actions,unavailable:coverage==='preview'?
    ['仅可操作已交付的预览行。当前结果缺少可复查的完整分页计划。']:[]});
  }

@@ -1,23 +1,21 @@
 import {
- check,decodeTableRows,encodeIntent,MAX_RESULT_ROWS,present,proofTarget,same,tableDetail,verifyReceipt,
+ check,decodeTableRows,encodeIntent,MAX_RESULT_ROWS,present,proofTarget,tableDetail,verifyReceipt,
  type Binding,type CheckOptions,type IntentType,type ModelCheckPort,type ModelExecutionPort,type QueryExprType,type RemoteResult,type TableSource
 } from '@local/dari-core';
 import {tableFormatter} from './dari-host.ts';
-import {deviceProjection,unionPageIntent,unionResultFields} from './union-page.ts';
+import {unionPageIntent,unionResultFields} from './union-page.ts';
+import {addresses,originalFields,profileProjection,type TableProfiles} from './table-profiles.ts';
 import {tableOperations,validTableOptions,type TableOptions,type Column,type TableCell} from './table-options.ts';
 import {typedProjection} from './table-projection.ts';
 export {validTableOptions,type TableOptions} from './table-options.ts';
 
 const PAGE_SIZE=25;
 type DisplayPage={headers:string[];rows:string[][]};
-export type TablePage=DisplayPage&{
+export type TablePage=DisplayPage&TableProfiles&{
  page:number;total:number;locale?:'zh-CN'|'en-US';
  localized?:Partial<Record<'zh-CN'|'en-US',DisplayPage>>;
  columns?:Column[];
  facet?:{field:string;values:TableCell[];limited:boolean};
- /** Server-only identity metadata. It must be removed before attaching a page. */
- internalProfileColumn?:number;
- internalDevices?:({id:string;domain?:'network'|'storage';tenant?:string}|null)[];
 };
 type TableCondition={member:string;value:TableCell};
 /** Kept with the signed delivery on the server. Never accept this object from an action request. */
@@ -26,9 +24,10 @@ export type TablePlan=Omit<TableSource,'binding'|'ordinal'|'preview'|'serverPage
  search?:string;
  allowSmall?:true;
  internalDevices?:true;
+ internalProfiles?:true;
 };
 /** Internal result. Neither a table plan nor a raw row is an attachment. */
-export type TableBlock=Pick<TableSource,'ordinal'|'preview'|'original'|'total'>&{plan?:TablePlan};
+export type TableBlock=Pick<TableSource,'ordinal'|'preview'|'original'|'total'>&{plan?:TablePlan;profiles?:TableProfiles};
 type OffsetRead=(offset:number,includeTotal?:boolean)=>RemoteResult;
 type Backend={checker:ModelCheckPort;executor:ModelExecutionPort;options:CheckOptions;
  scanOffsets?:(plan:unknown,parameters:unknown[],consume:(read:OffsetRead)=>void)=>void;
@@ -37,7 +36,7 @@ type Backend={checker:ModelCheckPort;executor:ModelExecutionPort;options:CheckOp
 export function canPage(binding:Binding):boolean{return !!pageIntent(binding);}
 export function profileField(binding:Binding,keys:string[]):string|undefined{
  const plan=pageIntent(binding);
- const profile=plan&&deviceProjection(plan.intent,plan.deviceBase,keys);
+ const profile=plan&&profileProjection(plan.intent,keys,plan.deviceBase).links.find(link=>link.domain==='device');
  return profile&&keys[profile.index];
 }
 
@@ -145,12 +144,15 @@ export function tableQuery(integration:Backend,source:string,plan:TablePlan,page
  const facets=new Map(conditions.map(c=>[c.member,c]));
  let intent=base.intent;
  for(const condition of facets.values())intent=filterIntent(intent,condition,parameters);
+ const keys=(spec.columns as string[]|undefined)??Object.keys(binding.result.element.fields!);
+ const profiles=(plan.internalProfiles||plan.internalDevices)&&!facet?profileProjection(intent,keys,deviceBase,checker):undefined;
+ if(profiles)intent=profiles.intent;
  const encoded=encodeIntent(intent,undefined,checker.supportsLiteralFalse);
  const expected=proofTarget(intent,checker.contractId,encoded);
  const shape=checker.check_type(intent,encoded);
  verifyReceipt(shape.receipt,expected);
  const fields=deviceBase?unionResultFields(binding,shape.element):
-  same(shape.element,binding.result.element)?shape.element.fields:undefined;
+  originalFields(shape.element,binding.result.element,profiles?.hidden??[]);
  if(shape.container!=='table'||shape.maxRows!==batchSize||shape.pivot||(filter&&!shape.hasTotal)||!fields)
   throw Error('Unexpected table query result');
  // The rechecked query has the original member types. Reapply authored
@@ -161,12 +163,10 @@ export function tableQuery(integration:Backend,source:string,plan:TablePlan,page
   if(!field)throw Error('Table scale field changed');
   displayFields[key]=field.kind==='option'?{...field,inner:{...field.inner!,presentation}}:{...field,presentation};
  }
- const keys=(spec.columns as string[]|undefined)??Object.keys(displayFields);
  const projection=typedProjection(spec,displayFields,keys);
  const operations=tableOperations(plan,projection.columns);
  if(prepare)return;
  if(executor.contractId!==checker.contractId||executor.implementationId!==checker.implementationId)throw Error('Table model changed');
- const profile=plan.internalDevices&&!facet?deviceProjection(intent,deviceBase,keys):undefined;
  // Both translations are projections of one authorized read. During a scan
  // format just the filter/sort keys; numeric predicates use typed values.
  // Only search and final page rendering need every visible field.
@@ -194,18 +194,12 @@ export function tableQuery(integration:Backend,source:string,plan:TablePlan,page
   output.locale=plan.locale;
   output.localized={[other]:translated};
  }
- if(profile){
-  output.internalProfileColumn=profile.index;
-  output.internalDevices=[];
- }
+ const selected:RawRow[]=[];
  function append(data:RawRow){
   const {row,alt}=render(data,true);
   output.rows.push(row);
   translated?.rows.push(alt!);
-  if(profile){
-   const id=data[profile.key];
-   output.internalDevices!.push(typeof id==='string'&&id?{id}:null);
-  }
+  if(profiles)selected.push(data);
  }
  // The fast path still takes a single bounded read. When a visible projection
  // must be searched/filtered/sorted, inspect every checked batch, reusing the
@@ -259,5 +253,6 @@ export function tableQuery(integration:Backend,source:string,plan:TablePlan,page
   ordered.sort(compare).slice(index,index+size).forEach(({data})=>append(data));
  }
  if(facet)output.facet=operations.candidates();
+ if(profiles)Object.assign(output,addresses(profiles,selected,keys,!plan.internalProfiles));
  return output;
 }

@@ -8,6 +8,8 @@ export { planDeviceDrill,deviceQuery } from './device-query.ts';
 export { preflightInteractions } from './interaction-preflight.ts';
 export { planTablePage,tableQuery,validTableOptions,type TableOptions,type TablePlan,type TablePage } from './table-page.ts';
 export { profileQuery } from './device-profile.ts';
+export { navigationQuery } from './navigation.ts';
+export { snapshotProfiles } from './table-profiles.ts';
 export { dateRange,rebindDates } from './view-actions.ts';
 export { readDariSource } from './source-file.ts';
 export { ENABLE_KNOWLEDGE_SEARCH } from './features.ts';

@@ -466,5 +466,5 @@ export function deviceQuery(integration:Backend,source:string,selection:DeviceSe
   ...(truncated&&integration.readOffset&&{internalNext:{...selection,page:page+1}}),
   ...(page>0&&{internalPrevious:{...selection,page:page-1}})
  };
- return target==='site'?{sites:details,...paging,...(canExpand&&{internalSelections})}:{devices:details,...paging,internalTenants};
+ return target==='site'?{sites:details,...paging,...(canExpand?{internalSelections}:{internalTenants})}:{devices:details,...paging,internalTenants};
 }

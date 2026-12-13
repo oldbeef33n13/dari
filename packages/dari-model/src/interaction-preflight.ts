@@ -1,7 +1,9 @@
 import {canLinkCategory,categoryRules,type CheckedInteraction,type Program} from '@local/dari-core';
 import {inspectDrill,rulesFor} from './device-query.ts';
-import {canPage,profileField} from './table-page.ts';
-import {devicePolicy} from './interaction-manifest.ts';
+import {canPage} from './table-page.ts';
+import {snapshotProjection} from './table-profiles.ts';
+import {columnPolicies} from './interaction-manifest.ts';
+import {profileTitle} from './entity-catalog.ts';
 
 // Only the checked Answer and query shapes are available here. Never execute a query,
 // cache a ticket, or certify the actual rows/actions before the runtime proof.
@@ -25,16 +27,22 @@ export function preflightInteractions(p:Program):string{
   if(!f.nested&&canPage(b)){
    full.add(f);
    notes.add(label(f)+' 可检查全量分页、搜索和列操作。');
-   if(rules.length){
-    const keys=Array.isArray(f.spec.columns)?f.spec.columns:Object.keys(b.type.inner?.fields??{});
-    const field=profileField(b,keys),warnings:string[]=[];
-    const policy=devicePolicy(rules,field,warnings);
-    if(!field)notes.add(label(f)+' 无法核实档案身份。请直接投影设备 ID 和名称，显示原始名称列并把动作绑定到该列。');
-    else if(warnings.length)for(const w of warnings)notes.add(label(f)+' '+w);
-    else notes.add(label(f)+(policy.enabled?' 设备档案候选'+(policy.site?'、站点':'')+(policy.tenantInfo?'、租户':'')+(policy.alarms?'、当前告警':''):' 已关闭档案'));
-   }
-  }else if(b.includeTotal||rules.length){
-   notes.add(label(f)+' 无法证明全量分页或档案。明细须保留身份、稳定排序后 truncate(110)，关联不能放大行数。勿将预览当作全量。');
+  }else if(b.includeTotal){
+   notes.add(label(f)+' 无法证明全量分页。明细须保留身份、稳定排序后 truncate(110)，关联不能放大行数。勿将预览当作全量。');
+  }
+  const keys=Array.isArray(f.spec.columns)?f.spec.columns:Object.keys(b.result?.element.fields??{});
+  const links=f.nested?undefined:snapshotProjection(b,keys,p.model);
+  if(!links?.links.length){
+   if(rules.length)notes.add(label(f)+' 无法核实档案身份。请保留唯一标识，并把动作绑定到对应的原始名称列。');
+   continue;
+  }
+  const warnings:string[]=[];
+  const policies=columnPolicies(rules,links.links,keys,warnings);
+  for(const w of warnings)notes.add(label(f)+' '+w);
+  for(const {index,domain} of links.links){
+   const d=policies.get(index)!;
+   const message=d.enabled?profileTitle(domain)+'候选'+(d.site?'、站点':'')+(d.tenantInfo?'、租户':'')+(d.alarms?'、当前告警':''):'已关闭档案';
+   notes.add(label(f)+'.'+keys[index]+' '+message);
   }
  }
  for(const f of figures){

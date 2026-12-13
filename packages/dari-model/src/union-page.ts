@@ -8,9 +8,9 @@ function deviceId(t:Type|undefined){
 // RFC 0001 guarantees DeviceBase.device_id is global across the member datasets.
 // Keep the caller's ordering as the primary sort. A shared IP, label or enum
 // cannot identify a device. The added key must pass the model's normal checker.
-export function unionPageIntent(binding:Binding,count:number):IntentType|undefined{
+export function unionPageIntent(binding:Binding,count:number,snapshot=false):IntentType|undefined{
  const q=binding?.intent,fields=binding?.result?.element.fields;
- if(!binding?.includeTotal||binding.pivot||binding.result?.container!=='table'||!fields||
+ if(!snapshot&&!binding?.includeTotal||binding.pivot||binding.result?.container!=='table'||!fields||
     !Number.isSafeInteger(count)||count<1||count>MAX_RESULT_ROWS||
     !q||q.pair||q.steps.length<2)return;
  // v4 can keep a single surviving member in a regroup wrapper. Only
@@ -51,7 +51,7 @@ export function unionPageIntent(binding:Binding,count:number):IntentType|undefin
  }
  const terms=[...order.terms];
  if(!terms.some(t=>t.value.kind==='output'&&t.value.name===key))terms.push({direction:'Asc',value:{kind:'output',name:key}});
- const tail:IntentType['steps']=[{...order,terms},{...take,count}];
+ const tail:IntentType['steps']=snapshot?[order,take]:[{...order,terms},{...take,count}];
  return q.branches?{...q,branches,steps:tail}:{...q,steps:[...branches[0].steps,...tail]};
 }
 
@@ -68,40 +68,16 @@ export function unionResultFields(binding:Binding,shape:Type):Record<string,Type
 
 // Releases only a server-side handle for a directly projected device name.
 // A label, IP or matching alias is never sufficient evidence of identity.
-export function deviceProjection(intent:IntentType,deviceBase:boolean,keys:string[]){
- // Optional projection wrappers may rename, replace or merge leaf fields.
- // Never use an inner alias as the visible identity of an outer result.
- if(intent.regroup&&!deviceBase)return;
+export function deviceProjection(intent:IntentType,keys:string[]){
  const branch=intent.branches?.[0]??intent;
  const project=branch.steps.find(s=>s.kind==='project');
- if(!project||project.value.kind!=='record')return;
+ if(project?.value.kind!=='record')return;
  const columns=project.value.fields;
- if(deviceBase){
-  const key=Object.keys(columns).find(name=>{
-   const field=columns[name];
-   return field.kind==='output'&&field.name==='device_id';
-  });
-  const index=keys.findIndex(name=>{
-   const field=columns[name];
-   return field.kind==='output'&&field.name==='name';
-  });
-  if(key&&index>=0)return {index,key};
-  return;
- }
- const data=branch.nodes[branch.root]?.dataset;
- if(!data||data.identityKeys?.length!==1)return;
- const names=new Map([
-  ['ic::NETWORK_DEVICE','device_name'],['ic::STORAGE_DEVICE','name'],['ic::SERVER_DEVICE','name'],
-  ['ic::FC_SWITCH','name'],['ic::PON_OLT','pon_olt_name'],['ic::PON_ONU','pon_onu_name'],
-  ['ic::COLLABORATION_DEVICE','name']
- ]);
- const memberName=names.get(data.symbol);
- if(!memberName)return;
- const direct=(name:string,symbol:string)=>{
-  const field=columns[name];
-  return field.kind==='member'&&field.node===branch.root&&field.member.symbol===symbol;
+ const projects=(name:string,member:string)=>{
+  const value=columns[name];
+  return value?.kind==='output'&&value.name===member;
  };
- const key=Object.keys(columns).find(name=>direct(name,data.members[data.identityKeys![0]].symbol));
- const index=keys.findIndex(name=>direct(name,memberName));
+ const key=Object.keys(columns).find(name=>projects(name,'device_id'));
+ const index=keys.findIndex(name=>projects(name,'name'));
  if(key&&index>=0)return {index,key};
 }

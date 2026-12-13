@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type {CheckedInteraction} from '../packages/dari-core/src/index.ts';
-import {devicePolicy,describeInteractions} from '../packages/dari-model/src/interaction-manifest.ts';
+import {devicePolicy,columnPolicies,describeInteractions} from '../packages/dari-model/src/interaction-manifest.ts';
 import {answerDelivery} from '../packages/dari-model/src/answer-delivery.ts';
 import type {SessionLike} from '../packages/dari-model/src/host.ts';
 
@@ -24,16 +24,23 @@ assert.equal(devicePolicy([rule('action','ic::unknown')],'name',notices).alarms,
 assert.equal(devicePolicy([{...site,via:'ic::OTHER'}],'name',notices).site,undefined);
 assert.equal(devicePolicy([alarms],'class',notices).alarms,undefined);
 assert.equal(notices.length,4);
+const columns=['device','alarm','link','device'].map((domain,index)=>({domain,index}));
+const disabled=columnPolicies([{...base,field:'event'},{...base,field:'wire'},base,allow],columns,['name','event','wire','peer'],notices);
+assert.deepEqual([...disabled.values()].map(v=>v.enabled),[true,false,false,true]);
+assert.equal(notices.length,4);
 const {manifest,receipt}=describeInteractions([
  {id:'chart_1',kind:'figure',link:{targets:['table_1','table_2'],explicit:['table_2']}},
  {id:'chart_2',drills:[{target:'site',preferred:true},{target:'device'}],range:{actionId:'secret'},path:true}
 ],[
- {id:'table_1',columns:[],profileColumn:0,total:1049,profileIds:['secret'],site:true,alarms:true},
+ {id:'table_1',columns:[],total:1049,entities:[
+  {column:0,label:'查看告警详情',ids:['secret']},{column:1,label:'查看设备档案',ids:['secret']},
+  {column:2,label:'查看设备档案',ids:['secret']}],site:true,alarms:true},
  {id:'table_2',snapshot:true,matchedTotal:150,total:110,columns:[]},
  {id:'table_3',snapshot:true,total:10}
 ],new Set(['chart_2']));
 const [full,preview,legacy,pie,line]=manifest.blocks;
 assert.equal(full.coverage,'full');
+assert.deepEqual(full.actions.filter(a=>a.kind==='open_profile').map(a=>a.label),['查看告警详情','查看设备档案']);
 assert.equal(full.actions.find(a=>a.kind==='open_profile')?.origin,'inferred');
 assert.equal(full.actions.find(a=>a.kind==='action')?.origin,'declared');
 assert.equal(preview.coverage,'preview');

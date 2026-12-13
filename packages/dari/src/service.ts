@@ -1,6 +1,6 @@
 import {createInterface} from 'node:readline';
 import {createHash} from 'node:crypto';
-import {check,show,categoryFilters,type Program,type CategoryFilter,type CategorySource,type TableSource} from '@local/dari-core';
+import {check,show,categoryFilters,type Program,type CategoryFilter,type CategorySource,type TableSource,type ModelExecutionPort} from '@local/dari-core';
 import {resolve,validateClientTimeZone} from '@local/dari-core';
 import {renderDiagnostics} from '@local/dari-core';
 import {loadIntegration,argumentsOf} from './load-integration.ts';
@@ -27,7 +27,10 @@ export function createServiceHandler(integration:import('./integration.ts').Inte
  projectLine?:(source:import('@local/dari-core').LineSource)=>unknown,
  projectTable?:(source:TableSource,allowSmall?:boolean)=>unknown,
  bindParameters?:(name:string,values:unknown[])=>unknown[],
- checkInteractions?:(program:Program)=>string){
+ checkInteractions?:(program:Program)=>string,
+ snapshotActions?:(program:Program,executor?:ModelExecutionPort)=>{
+  model?:ModelExecutionPort;collect:(source:TableSource,values:unknown)=>unknown;
+ }){
  const programs=new Map<string,Program>();
  return async (request:any)=>{
    let result:unknown;
@@ -39,6 +42,7 @@ export function createServiceHandler(integration:import('./integration.ts').Inte
     let p=programs.get(key);
     if(!p){p=check(request.source,integration.checker,integration.options);if(programs.size>=8)programs.delete(programs.keys().next().value!);programs.set(key,p);}
     if(request.method==='check' && Object.hasOwn(request,'context'))validateClientTimeZone(p,request.context,request.clientTimeZoneStatus,request.contextPhase==='submit'?'submit':'check');
+    const snapshots=snapshotActions?.(p,integration.executor);
     let preflight:string|undefined;
     if(request.method==='check'&&request.preflight&&checkInteractions){
      try{preflight=checkInteractions(p);}catch{preflight='交互预检不可用。类型检查已完成，交互以交付回执为准。';}
@@ -49,8 +53,8 @@ export function createServiceHandler(integration:import('./integration.ts').Inte
     else{
      const projections=new Map<string,{name:string;view?:string;field:unknown;plan?:unknown}>();
      const tableSources:TableSource[]=[],categories:CategorySource[]=[];
-     const tableBlocks:{ordinal:number;original:string;total:number;preview?:TableSource['preview'];plan?:unknown;filters?:CategoryFilter[];entity?:Program['interactions'];keys?:string[]}[]=[];
-     const run=resolve(p,request.inputs??{},{model:integration.executor,locale:request.locale,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextContractId:request.contextContractId,
+     const tableBlocks:{ordinal:number;original:string;total:number;preview?:TableSource['preview'];plan?:unknown;profiles?:unknown;filters?:CategoryFilter[];entity?:Program['interactions'];keys?:string[]}[]=[];
+     const run=resolve(p,request.inputs??{},{model:snapshots?.model??integration.executor,locale:request.locale,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextContractId:request.contextContractId,
       bindParameters,
       onCategory:projectTable?source=>categories.push(source):undefined,
       onTable:projectTable||request.enableTables===true?source=>tableSources.push(source):undefined,
@@ -70,8 +74,9 @@ export function createServiceHandler(integration:import('./integration.ts').Inte
       if(source.serverPage!==false){
        try{plan=projectTable?.(source,filters.length>0||entity.length>0||!!source.binding.intent?.branches||!!source.binding.intent?.steps.some(s=>s.kind==='cast_as'));}catch{/* Keep the visible preview. */}
       }
-      if(plan||preview)tableBlocks.push({ordinal,original,total,...(preview&&{preview}),...(plan?{plan}:{}),
-       ...(plan&&filters.length?{filters}:{}),...(plan&&entity.length?{entity,
+      const profiles=!plan&&preview?snapshots?.collect(source,run.values[source.name]):undefined;
+      if(plan||preview)tableBlocks.push({ordinal,original,total,...(preview&&{preview}),...(plan?{plan}:{}),...(profiles?{profiles}:{}),
+       ...(plan&&filters.length?{filters}:{}),...((plan||profiles)&&entity.length?{entity,
         keys:Array.isArray(source.spec.columns)?source.spec.columns:Object.keys(source.binding.result?.element.fields??{})}:{})});
      }
      const lineAction=run.interactionChart&&projections.get(run.interactionChart.id)?.plan;

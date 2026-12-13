@@ -350,17 +350,23 @@ loader.load({
         const remote = table ? !table.snapshot && typeof table.actionId === "string" : payload.chart.kind === undefined;
         const profiles = new Set<string>();
         function remember(page: any) {
-          if (Array.isArray(page?.profileIds) && page.profileIds.length <= 100)
-            for (const id of page.profileIds) if (typeof id === "string" && id.length <= 256) profiles.add(id);
+          const columns = Array.isArray(page?.entities) && page.entities.length <= 13 ? page.entities : [];
+          for (const ids of [page?.profileIds, page?.alarmIds, ...columns.map((c: any) => c?.ids)]) {
+            if (Array.isArray(ids) && ids.length <= (table?.snapshot ? 110 : 100))
+              for (const id of ids) if (typeof id === "string" && id.length <= 256) profiles.add(id);
+          }
+          if (Array.isArray(page?.links) && page.links.length <= 128)
+            for (const link of page.links) if (typeof link?.profileId === "string" && link.profileId.length <= 256)
+              profiles.add(link.profileId);
           while (profiles.size > 4096) profiles.delete(profiles.values().next().value!);
         }
         remember(table);
-        const action = sessionId && remote ?
+        const action = sessionId && (remote || (table?.snapshot === true && profiles.size > 0)) ?
           async (actionId: string, parameters: object, request: AbortSignal) => {
             const page = "action" in parameters && parameters.action === "page";
             const profile = "action" in parameters && parameters.action === "profile" && Object.keys(parameters).length === 1;
             if (signal.aborted || request.aborted || !actionId || (table ? (profile ? !profiles.has(actionId) :
-                !page || table.actionId !== actionId) : page)) {
+                !remote || !page || table.actionId !== actionId) : page)) {
               throw Error("交互动作无效");
             }
             if (page && (!("page" in parameters) || typeof parameters.page !== "number" ||
@@ -389,7 +395,7 @@ loader.load({
             });
             if (!response.ok) throw Error("明细不可用，请重新查询");
             const data = await response.json();
-            if (page && !signal.aborted && !request.aborted) remember(data);
+            if ((page || profile) && !signal.aborted && !request.aborted) remember(data);
             return data;
           } : undefined;
         const drill = !table && action ? (row: number, signal: AbortSignal, actionId: string) =>
