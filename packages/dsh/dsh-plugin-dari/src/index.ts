@@ -9,14 +9,15 @@ export { renderMarkdown } from '@local/dari-model';
 
 import { parentPort, workerData } from 'node:worker_threads';
 import { createServiceHandler, runService } from '@local/dari/service';
-import { createIntegration } from '@local/dari-model';
-import { createKnowledge } from '@local/dari-model';
+import { createIntegration, deviceQuery, planDeviceDrill, planTablePage, tableQuery, profileQuery, dateRange, rebindDates } from '@local/dari-model';
+import { createKnowledge, preflightInteractions } from '@local/dari-model';
 import { loadUqlExecutor } from '@local/dari-model';
 import type { ModelDialect } from '@local/dari-model';
 import { createManuals, createSkillContent } from './help-files.ts';
 import { createTimeContext } from '@local/dari-model';
 import { guidedTools } from './guided-tools.ts';
 import { createTools } from './tools.ts';
+import { createDrillRoute } from './device-drill.ts';
 import { createVaRuntime } from './va.ts';
 import { installVocabularyHelper } from './va-helper.ts';
 import type { LogFn, PluginContext } from '@local/dari-model';
@@ -50,7 +51,8 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): void {
 
   const va = createVaRuntime({ ctx, log, config });
 
-  const definitions = createTools({ knowledge, va, timeContext, log, config, attachments:()=>ctx.get('attachments'), approval:()=>ctx.get('approval'), filePolicy:()=>ctx.get('sandboxPolicy') });
+  const drillEnabled = createDrillRoute(ctx, (...args) => definitions.drill(...args), (...args) => definitions.view(...args));
+  const definitions = createTools({ knowledge, va, timeContext, log, config, drillEnabled, attachments:()=>ctx.get('attachments'), approval:()=>ctx.get('approval'), filePolicy:()=>ctx.get('sandboxPolicy') });
   ctx.effect(() => definitions.dispose);
   for (const definition of guidedTools(definitions, knowledge, manuals, definitions.infoContracts)) {
     const dispose = ctx.tools.register(definition);
@@ -85,14 +87,22 @@ if (parentPort && workerData?.dariModelWorker === true) {
     dialect: workerData.dialect,
     checkOnly: true,
   });
-  const handle = createServiceHandler(integration);
+  const handle = createServiceHandler(integration, undefined, undefined, undefined, preflightInteractions);
   port.on('message', async ({id, request}) => {
     try {
+      if (request.method === 'checkDrill') {
+        deviceQuery(integration, request.source, request.selection, true);
+        port.postMessage({id, result: true});
+        return;
+      }
       if (request.method !== 'check' && request.method !== 'inspect' && request.method !== 'prepare') throw Error('Invalid model worker method');
       if (request.method === 'prepare') {
         integration.bridge.startProofs();
         try {
-          await createServiceHandler(integration)({...request, method: 'check'});
+          if (request.profile) profileQuery(integration, request.profile, true);
+          else if (request.table) tableQuery(integration, request.source, request.table, request.page, true);
+          else if (request.selection) deviceQuery(integration, request.source, request.selection, true);
+          else await createServiceHandler(integration)({...request, method: 'check'});
           port.postMessage({id, result: integration.bridge.proofs()});
         } finally {
           integration.bridge.resetProofs();
@@ -118,7 +128,14 @@ if (parentPort && workerData?.dariExecutionWorker === true) {
         uql: await loadUqlExecutor(workerData.uqlExecutor, { model: request.model }),
       });
       try {
-        const result = await createServiceHandler(integration)(request);
+        const result = request.profile ? profileQuery(integration, request.profile, false)
+          : request.table ? tableQuery(integration, request.source, request.table, request.page, false)
+          : request.method === 'devices' ? deviceQuery(integration, request.source, request.selection, false)
+          : await createServiceHandler(integration, request.enableDrill ? line => {
+              const plan = planDeviceDrill(line);
+              return plan && { ...plan, range: dateRange(line), sourceAt: line.sourceAt };
+            } : undefined, request.enableDrill ? planTablePage : undefined,
+            request.rebind ? rebindDates(request.rebind) : undefined)(request);
         await integration.close();
         port.postMessage({result});
       } catch (error) {

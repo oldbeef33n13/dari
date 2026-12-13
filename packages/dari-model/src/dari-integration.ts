@@ -1,7 +1,7 @@
 import {pivotSql} from './sqlite-pivot.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {registerCalendarFunctions,registerSqliteRegexp} from '@local/dari-core';
-import type {ModelCheckPort,ModelExecutionPort,Type} from '@local/dari-core';
+import type {ModelCheckPort,ModelExecutionPort,RemoteResult,Type} from '@local/dari-core';
 import {openPostgres} from './postgres-executor.ts';
 import {openModel,replayModel,type ModelProofs} from './telora-model.ts';
 import {resolveDialect,type ModelDialect} from './dialect.ts';
@@ -22,6 +22,57 @@ export async function createIntegration(options:{model?:string;database?:string;
  const postgres=connectionString&&!options.checkOnly?openPostgres(connectionString):undefined;
  const checker:ModelCheckPort=bridge.model;
  let db:DatabaseSync|undefined;
+ function sqlite(){
+  if(!options.database||postgres||uql||options.checkOnly)throw Error('Remote IC execution requires a database path');
+  if(!db){
+   const connection=new DatabaseSync(options.database,{readOnly:true});
+   const functions={registerFunction:connection.function.bind(connection)};
+   registerCalendarFunctions(functions);
+   registerSqliteRegexp(functions);
+   db=connection;
+  }
+  return db;
+ }
+ function snapshot<T>(read:()=>T){
+  const connection=sqlite();
+  connection.exec('SAVEPOINT dari_total_rows');
+  try{return read();}
+  finally{connection.exec('RELEASE dari_total_rows');}
+ }
+ // Offset reads that add a facet must count the same checked query, in the
+ // same snapshot as the rows. Ordinary pagination still needs one read only.
+ function sqlitePage(plan:unknown,parameters:unknown[],includeTotal:boolean,readPage:()=>RemoteResult){
+  if(!includeTotal)return readPage();
+  const count=bridge.bind(plan,parameters,true);
+  return snapshot(()=>{
+   const page=readPage();
+   const total=sqlite().prepare(count.sql).get(...count.bindings)?.total;
+   return {...page,total:typeof total==='number'?total:undefined};
+  });
+ }
+ // A single DeviceBase member has two projection wrappers outside the
+ // ordered LIMIT. Bind OFFSET beside that limit, never outside a projection
+ // or in an arbitrary nested query. Neither wrapper adds any parameters.
+ function offsetReader(plan:unknown,parameters:unknown[]){
+  const query=bridge.bind(plan,parameters);
+  const terminal=/\sLIMIT (\d+)(\) AS __device_cast\) AS __cast_projection)?$/;
+  const limit=terminal.exec(query.sql);
+  if(dialect!=='Sqlite'||query.pivot||!limit||Number(limit[1])!==query.max_rows)
+   throw Error('Unsupported page query');
+  const statement=sqlite().prepare(query.sql.replace(terminal,' LIMIT $1 OFFSET ?$2'));
+  return (offset:number,includeTotal=false)=>{
+   if(!Number.isSafeInteger(offset)||offset<0)throw Error('Unsupported page query');
+   return sqlitePage(plan,parameters,includeTotal,()=>({rows:statement.all(...query.bindings,offset),columns:query.columns,max_rows:query.max_rows}));
+  };
+ }
+ function readOffset(plan:unknown,parameters:unknown[],offset:number,includeTotal=false){
+  return offsetReader(plan,parameters)(offset,includeTotal);
+ }
+ // Reuse the bound statement only inside this read snapshot. The checked
+ // LIMIT is unchanged for every batch; an error also releases the snapshot.
+ function scanOffsets<T>(plan:unknown,parameters:unknown[],consume:(read:ReturnType<typeof offsetReader>)=>T){
+  return snapshot(()=>consume(offsetReader(plan,parameters)));
+ }
  const executor:ModelExecutionPort={contractId:checker.contractId,implementationId:checker.implementationId,execute(plan,parameters,includeTotal){
   const query=bridge.bind(plan,parameters);
   if(uql){
@@ -29,14 +80,7 @@ export async function createIntegration(options:{model?:string;database?:string;
    const page=uql.read(query,includeTotal?bridge.bind(plan,parameters,true):undefined);
    return {rows:page.rows,columns:query.columns,max_rows:query.max_rows,total:page.total};
   }
-  if(!postgres&&!options.database)throw Error('Remote IC execution requires a database path');
-  if(!postgres&&!db){
-   const connection=new DatabaseSync(options.database!,{readOnly:true});
-   const functions={registerFunction:connection.function.bind(connection)};
-   registerCalendarFunctions(functions);
-   registerSqliteRegexp(functions);
-   db=connection;
-  }
+  if(!postgres)sqlite();
   if(query.pivot){
    const {index,columns,values,max_rows,max_columns}=query.pivot;
    const sql=pivotSql(query.sql,{index,columns,values,maxRows:max_rows,maxColumns:max_columns,rankColumns:query.pivot.rank_columns,rankSql:query.rankSql},
@@ -53,20 +97,11 @@ export async function createIntegration(options:{model?:string;database?:string;
    return {...result,columns:query.columns,max_rows:query.max_rows};
   }
   const readPage=()=>({rows:db!.prepare(query.sql).all(...query.bindings),columns:query.columns,max_rows:query.max_rows});
-  if(!includeTotal)return readPage();
-  const count=bridge.bind(plan,parameters,true);
-  db!.exec('SAVEPOINT dari_total_rows');
-  try{
-   const page=readPage();
-   const total=db!.prepare(count.sql).get(...count.bindings)?.total;
-   return {...page,total:typeof total==='number'?total:undefined};
-  }finally{
-   db!.exec('RELEASE dari_total_rows');
-  }
+  return sqlitePage(plan,parameters,!!includeTotal,readPage);
  }};
  const scalar=(name:string):Type=>({kind:'scalar',name});
  const proofCapture: {startProofs():void; resetProofs():void; proofs():ModelProofs}=bridge;
- return {checker,executor,bridge:proofCapture,options:{host:dariHost,contextContractId:'dari-context/v2',contextType:{kind:'schema',fields:{now:scalar('DateTimeUtc'),epochMillis:scalar('EpochMillis'),timeZone:{kind:'option',inner:scalar('String')}}}},inspect:(points:unknown)=>{
+ return {checker,executor,readOffset,scanOffsets,bridge:proofCapture,options:{host:dariHost,contextContractId:'dari-context/v2',contextType:{kind:'schema',fields:{now:scalar('DateTimeUtc'),epochMillis:scalar('EpochMillis'),timeZone:{kind:'option',inner:scalar('String')}}}},inspect:(points:unknown)=>{
   if(!Array.isArray(points))throw Error('inspect expects a list of knowledge points');return infoContracts(bridge.model,points);
  },close:async()=>{db?.close();await Promise.all([postgres?.close(),uql?.close(),bridge.close()]);}};
 }

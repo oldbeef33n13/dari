@@ -1,5 +1,6 @@
 import {availableParallelism} from 'node:os';
 import {ExecutionPool} from './execution-pool.ts';
+import {answerDelivery} from './answer-delivery.ts';
 import {PluginWorker} from './plugin-worker.ts';
 import {readDariSource} from './source-file.ts';
 import {spawn,type ChildProcessWithoutNullStreams} from 'node:child_process';
@@ -11,11 +12,28 @@ import type {AttachmentsService,ToolDefinition,ToolExec} from './host.ts';
 import type {TimeContext} from './time-context.ts';
 import {loadUqlExecutorFactory} from './uql-executor.ts';
 import {resolveDialect} from './dialect.ts';
+import {renderDiagnostics,type AnswerChart,type LineChartData,type CategoryFilter,type CheckedInteraction} from '@local/dari-core';
+import {describeInteractions,devicePolicy} from './interaction-manifest.ts';
+import {validTableOptions,type TableOptions} from './table-page.ts';
+import {deviceActions,snapshot} from './device-actions.ts';
+import type {DevicePlan,DeviceSelection,DevicePage} from './device-query.ts';
+import type {ProfileSelection} from './device-profile.ts';
+import type {TablePlan,TablePage,TableBlock} from './table-page.ts';
+import {bindRange,viewActions,type DateRange,type Rebind} from './view-actions.ts';
+
+type Plan=DevicePlan&{range?:DateRange;sourceAt?:number};
+type ChartBlock={chart:AnswerChart;plan?:Plan};
+function chartsOf(result:{chartBlocks?:ChartBlock[];interactionChart?:AnswerChart;lineAction?:Plan}):ChartBlock[]{
+ return result.chartBlocks??(result.interactionChart?[{chart:result.interactionChart,plan:result.lineAction}]:[]);
+}
 
 
-export function createDariTools(options:{config:PluginConfig['dari'];knowledge:Knowledge;timeContext:TimeContext;attachments?:()=>AttachmentsService|undefined}){
+export function createDariTools(options:{config:PluginConfig['dari'];knowledge:Knowledge;timeContext:TimeContext;attachments?:()=>AttachmentsService|undefined;drillEnabled?:(exec:ToolExec)=>boolean}){
+ const actions=deviceActions(session=>options.knowledge.ensureWorkspace({agent:{session}}));
+ const views=viewActions(session=>options.knowledge.ensureWorkspace({agent:{session}}));
  const workers=new Map<string,{child:ChildProcessWithoutNullStreams;request:(value:unknown)=>Promise<any>}>();
  const contexts=new Map<string,{now:string;epochMillis:number}>();
+ const reserve=answerDelivery();
  let closed=false;
  const c=options.config??{};
  const postgresEnv=c.postgresEnv;
@@ -81,7 +99,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   onClose=>new PluginWorker('',remote,onClose,true));
  const submitQueues=new Map<string,Promise<unknown>>();
  let pendingSubmits=0;
- function submit(env:ReturnType<typeof environment>,request:{source:string;method:string;context:unknown;clientTimeZoneStatus:unknown},signal?:AbortSignal){
+ function submit(env:ReturnType<typeof environment>,request:{source:string;method:string;context:unknown;clientTimeZoneStatus:unknown;selection?:DeviceSelection;profile?:ProfileSelection;table?:TablePlan;page?:number;rebind?:Rebind},signal?:AbortSignal){
   if(options.config?.service)return worker(env.entry.settings.dataFile??'',env.entry.settings.model).request(request);
   signal?.throwIfAborted();
   if(closed||pendingSubmits>=maxConcurrentExecutions+32)throw Error('DARI submit queue is unavailable');
@@ -89,7 +107,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   const previous=submitQueues.get(env.key);
   const task=(previous?.catch(()=>{})??Promise.resolve()).then(async()=>{
    signal?.throwIfAborted();
-   const proofs=await modelRequest(env.entry,{method:'prepare',source:request.source,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextPhase:'submit'},signal);
+   const proofs=await modelRequest(env.entry,{method:'prepare',source:request.source,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextPhase:'submit',selection:request.selection,profile:request.profile,table:request.table,page:request.page},signal);
    signal?.throwIfAborted();
    if(closed)throw Error('DARI tools disposed');
    return execution.request({...request,proofs,model:env.entry.settings.model,database:needsDataFile?env.entry.settings.dataFile:undefined},signal);
@@ -121,14 +139,19 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
    exec.signal?.throwIfAborted();
    if(method==='check'){
     const env=environment(exec,false);
-    const result=await modelRequest(env.entry,{method,source:source(env.entry.root,args.src_path),context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus},exec.signal);
+    const result=await modelRequest(env.entry,{method,source:source(env.entry.root,args.src_path),context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus,
+     preflight:!c.service&&dialect==='Sqlite'&&!!options.drillEnabled},exec.signal);
     exec.signal?.throwIfAborted();
-    return {text:'Succeed\n-------\n'+result.types.map((t:any)=>'- '+t.name+': '+t.type+(typeof t.maxRows==='number'?'（静态上界 '+t.maxRows+' 行）':'')).join('\n')+(result.warnings?'\n\n'+result.warnings:'')};
+    return {text:'Succeed\n-------\n'+result.types.map((t:any)=>'- '+t.name+': '+t.type+(typeof t.maxRows==='number'?'（静态上界 '+t.maxRows+' 行）':'')).join('\n')+(result.warnings?'\n\n'+result.warnings:'')+(result.preflight?'\n\n'+result.preflight:'')};
    }
    const env=environment(exec);
    if(!env.entry.settings.dataFile&&needsDataFile)throw Error('DARI requires the workspace dataFile');
    if(env.entry.settings.requireRunApproval)throw Error('DARI execution is unavailable when requireRunApproval is enabled');
-   const request={method,source:source(env.entry.root,args.src_path),context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus,contextContractId:'dari-context/v2'};
+   const stamp=options.drillEnabled&&!c.service&&dialect==='Sqlite'?snapshot(env.entry):undefined;
+   const request={method,source:source(env.entry.root,args.src_path),locale:c.locale,context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus,contextContractId:'dari-context/v2',enableDrill:!!stamp,enableTables:true};
+   const ticket=reserve(exec.agent!.session,request.source);
+   if(ticket?.notice)return {text:ticket.notice};
+   try{
    const result=await submit(env,request,exec.signal);
    exec.signal?.throwIfAborted();
    if(typeof result.dataDocument!=='string'||typeof result.deliveryId!=='string')throw Error('DARI service must provide deliveryId and dataDocument');
@@ -138,19 +161,228 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
    for(const [name,content]of Object.entries(artifacts))if(name.endsWith('.html')){let html=content;for(const [file,url]of links)html=html.replaceAll('src="'+file+'"','src="'+url.replaceAll('&','&amp;').replaceAll('"','&quot;')+'"');await publish(name,html);}
    let answer=result.answer as string;for(const [file,url]of links)answer=answer.replaceAll(']('+file+')',']('+url+')');
    const agent=exec.agent as {inject?:(message:unknown)=>void}|undefined;
-   if(typeof agent?.inject!=='function')return {text:'Answer delivery unavailable; forward the following Markdown verbatim:\n\n'+answer};
+   const notices:string[]=result.warnings?[result.warnings]:[];
+   if(typeof agent?.inject!=='function')return {text:[...notices,'Answer delivery unavailable; forward the following Markdown verbatim:',answer].join('\n\n')};
    const deliveryId=result.deliveryId;
    await publish(deliveryId+'-data.md',result.dataDocument);
    await publish(deliveryId+'-answer.md',answer);
-   const messageId=deliveryId;agent.inject({id:messageId,role:'user',source:{kind:'push-to-user',label:'dari',href:fileUrls.get(deliveryId+'-answer.md')!},content:[{type:'text',text:'Answer delivered: '+deliveryId}]});
-   return {text:'Succeed\n-------\n- answer message: '+messageId+'\nThe Answer is delivered; do not repeat it. Use the following displayed data for observations; HTML/SVG reading is unnecessary.\n\n'+result.dataDocument};
+   const sourceMessage={kind:'push-to-user',label:'dari',href:fileUrls.get(deliveryId+'-answer.md')!};
+   const figures=chartsOf(result).slice(0,16);
+   const declared=new Set<string>();
+   const blocks:(TableBlock&{filters?:CategoryFilter[];entity?:CheckedInteraction[];keys?:string[]})[]=result.tableBlocks??(result.tableAction?[{
+    ordinal:1,total:result.tableAction.total,original:result.tableAction.original,plan:result.tableAction
+   }]:[]);
+   const drills=new Map<string,ReturnType<typeof actions.register>>();
+   if(figures.length||blocks.length){
+    const extraActions:string[]=[];
+    try{
+     const name=deliveryId+'-interaction.json';
+     const session=exec.agent!.session;
+     const enabled=!!(stamp&&(figures.some(block=>block.plan)||blocks.some(block=>block.plan))&&options.drillEnabled?.(exec));
+     async function bindChart(data:LineChartData&{id:string},imageHref:string,input:Plan|undefined,signal?:AbortSignal,previous?:string):Promise<Record<string,unknown>>{
+      const {id,title,unit}=data;
+      const rows=data.rows.map(({category,series,value},i)=>({category,series,value,...input?.evidence?.[i]}));
+      const base={id,imageHref,title,unit,rows,...(data.colors&&{colors:data.colors})};
+      if(!enabled||!stamp||!input)return base;
+      const identity={session,stamp,deliveryId,chartId:id};
+      const {range,sourceAt,...device}=input;
+      const {targets,points,binding,axes,metric,parameters,domain}=device;
+      const point=points.find(p=>p!==null);
+      const approved:DevicePlan['targets']=[];
+      if(point)for(const target of targets){
+       const selection={binding,axes,metric,parameters,point,target,domain,view:device.view};
+       try{
+        if(await modelRequest(env.entry,{method:'checkDrill',source:request.source,selection},signal))approved.push(target);
+       }catch{signal?.throwIfAborted();}
+      }
+      async function loadDetail(selection:DeviceSelection,signal:AbortSignal):Promise<DevicePage>{
+        const page:DevicePage=await submit(env,{...request,method:'devices',selection},signal);
+        // Pagination carries the original checked selection only on the host.
+        // A client can redeem a cursor, never change the tenant or query offset.
+        const cursor=(next:DeviceSelection)=>views.register(identity,'children',(_,s)=>loadDetail(next,s));
+        const navigation={
+         ...(page.page!==undefined&&{page:page.page}),
+         ...(page.internalNext&&{nextId:cursor(page.internalNext)}),
+         ...(page.internalPrevious&&{previousId:cursor(page.internalPrevious)})
+        };
+        if('sites' in page){
+         const sites=page.sites.map((row,i)=>{
+          const child=page.internalSelections?.[i];
+          return child?{...row,childrenId:views.register(identity,'children',(_,s)=>loadDetail(child,s))}:row;
+         });
+         return {sites,truncated:page.truncated,...navigation};
+        }
+        const devices=page.devices.map((row,i)=>{
+         const tenant=page.internalTenants?.[i];
+         if(!tenant||!domain)return row;
+         const profile={domain,tenant,id:row.id};
+         return {...row,profileId:views.register(identity,'profile',(_,signal)=>
+          submit(env,{...request,method:'profile',profile},signal))};
+        });
+        return {devices,truncated:page.truncated,...navigation};
+      }
+      const registered=approved.length?actions.register({...identity,root:env.entry.root,plan:{...device,targets:approved},run:loadDetail}):[];
+      if(registered.length&&device.declarationAt!==undefined)declared.add(id);
+      if(!previous)drills.set(id,registered);
+      const controls=registered.length>1?{drills:registered.map((item,i)=>
+       i===0&&device.preferred?{...item,preferred:true}:item)}:registered.length?{drill:registered[0]}:{};
+      const domainNames:Record<string,string>={storage:'存储设备',network:'网络设备',server:'服务器',pon:'PON 网元'};
+      const metricLabel=(axes.series?'':domainNames[domain??'network']??'设备')+(metric==='cpu'?'CPU 使用率':'内存使用率');
+      const info={...base,...controls,metricLabel,seriesLabel:input.seriesLabel,...(device.path&&registered.length?{path:true}:{})};
+      if(!range)return info;
+      const actionId=previous??views.register(identity,'view',async(req,signal)=>{
+       if(req.action!=='view')throw Error('Invalid date action');
+       const next=await submit(env,{...request,rebind:bindRange(range,req)},signal);
+       // A sibling may use the same query with a different metric, title, or action.
+       const block=chartsOf(next).find(item=>item.chart.id===id);
+       const updated=block?.plan;
+       const graph=block?.chart;
+       if(!updated?.range||updated.sourceAt!==sourceAt||updated.binding!==binding||updated.metric!==metric||updated.domain!==domain||
+          updated.range.from!==req.from||updated.range.to!==req.to||updated.range.zone!==range.zone||
+          graph?.id!==id||graph.kind==='figure'||graph.unit!==unit||!graph.rows.length)throw Error('Incomplete date result');
+       // A single line has at most one row per day. A grouped result that hit its
+       // hard cap may be missing groups on its last day. Allow the original preview.
+       if(axes.series&&graph.rows.length>=range.limit&&(req.from!==range.from||req.to!==range.to))
+        throw Error('Date result may be truncated');
+       return {chart:await bindChart(graph,imageHref,updated,signal,req.actionId)};
+      });
+      if(!previous)extraActions.push(actionId);
+      return {...info,range:{actionId,from:range.from,to:range.to,zone:range.zone,limit:range.limit}};
+     }
+     const charts:Record<string,unknown>[]=[];
+     for(const {chart,plan} of figures){
+      const {id,title}=chart;
+      const imageHref=links.get(id+'.svg');
+      if(!imageHref||!/^chart_[1-9]\d*$/.test(id)||figures.filter(block=>block.chart.id===id).length!==1)continue;
+      if(chart.kind==='figure'){
+       charts.push({id,title,imageHref,kind:'figure',figure:chart.figure});
+       continue;
+      }
+      try{
+       charts.push(await bindChart(chart,imageHref,plan,exec.signal));
+      }catch{
+       for(const drill of drills.get(id)??[])actions.forget(drill.actionId);
+       drills.delete(id);
+       exec.signal?.throwIfAborted();
+       // Keep this line usable even if its optional remote action could not be prepared.
+       charts.push(await bindChart(chart,imageHref,undefined,exec.signal));
+      }
+     }
+     const tables:Record<string,unknown>[]=[];
+     const used=new Set<number>();
+     const targets=new Map<string,{targets:string[];labels:string[];dimension:string;explicit:string[]}>();
+     const dimensions=new Map<string,string>();
+     for(const {ordinal,original,total,preview,plan:table,filters=[],entity=[],keys=[]} of blocks.slice(0,16)){
+      if(!ordinal||!Number.isSafeInteger(ordinal)||ordinal<1||ordinal>16||used.has(ordinal)||!original)continue;
+      used.add(ordinal);
+      const id='table_'+ordinal;
+      // Keep independently authorized detail queries. A failed page lookup must
+      // never suppress other tables or widen a grouped or explicitly limited query.
+      if(enabled&&stamp&&table){
+       try{
+        const allowed=filters.filter(f=>charts.some(c=>c.id===f.chartId&&c.kind==='figure'));
+        const identity={session,stamp,deliveryId,chartId:id};
+        let policy:ReturnType<typeof devicePolicy>|undefined;
+        const readPage=async(page:number,signal?:AbortSignal,filter?:TablePlan['filter'],search?:string,options:TableOptions={})=>{
+         if(!validTableOptions(options))throw Error('Invalid table controls');
+         const {exportOnly,...query}=options;
+         const data:TablePage=await submit(env,{...request,method:'page',table:{...table,...query,filter,search,internalDevices:true},page},signal);
+         const {internalDevices,internalProfileColumn,...visible}=data;
+         if(!internalDevices||internalProfileColumn===undefined||data.facet){
+          if(entity.length&&!policy&&!data.facet)notices.push('未找到可验证的设备身份，已保留表格。');
+          return visible;
+         }
+         policy??=devicePolicy(entity,keys[internalProfileColumn],notices);
+         if(!policy.enabled)return visible;
+         const {site,tenantInfo,alarms}=policy;
+         if(policy.declared)declared.add(id);
+         const profileIds=internalDevices.map(item=>{
+          if(!item||exportOnly)return null;
+          const profile:ProfileSelection={domain:'device',id:item.id,site,tenantInfo,alarms};
+          return views.register(identity,'profile',(_,s)=>submit(env,{...request,method:'profile',profile},s));
+         });
+         return {...visible,profileColumn:internalProfileColumn,profileIds,...(site?{site}:{}),...(tenantInfo?{tenantInfo}:{}),...(alarms?{alarms}:{})};
+        };
+        const first=await readPage(0,exec.signal);
+        if(first?.total!==total||snapshot(env.entry)!==stamp)throw Error('Stale table');
+        const actionId=views.register(identity,'page',(req,signal)=>{
+         if(req.action!=='page'||!Number.isSafeInteger(req.page)||req.page<0||req.page>=Math.ceil(total/(req.size??25)))throw Error('Invalid page');
+         const {page,search,filter,chartId,sessionId,action,deliveryId,actionId,version,...options}=req;
+         if(filter===undefined)return readPage(page,signal,undefined,search,options);
+         const refs=Array.isArray(filter)?filter:[filter];
+         const seen=new Set<string>();
+         const conditions=refs.map(({chartId,index})=>{
+          const selection=allowed.find(f=>f.chartId===chartId);
+          if(!selection||!Number.isSafeInteger(index)||index<0||index>=selection.values.length||seen.has(selection.member))
+           throw Error('Invalid chart selection');
+          seen.add(selection.member);
+          return {member:selection.member,value:selection.values[index]};
+         });
+         if(!conditions.length)throw Error('Missing chart selection');
+         return readPage(page,signal,conditions.length===1?conditions[0]:conditions,search,options);
+        });
+        extraActions.push(actionId);
+        const linked=allowed.map(({chartId,labels,member,declarationAt,preferred})=>{
+         let dimension=dimensions.get(member);
+         if(!dimension){dimension='dimension_'+(dimensions.size+1);dimensions.set(member,dimension);}
+         const link=targets.get(chartId)??{targets:[],labels,dimension,explicit:[]};
+         if(preferred)link.targets.unshift(id);
+         else link.targets.push(id);
+         if(declarationAt!==undefined)link.explicit.push(id);
+         targets.set(chartId,link);
+         return {chartId,labels,dimension};
+        });
+        tables.push({id,actionId,original,...first,search:true,...(linked.length?{links:linked}:{})});
+        continue;
+       }catch{exec.signal?.throwIfAborted();}
+      }
+      // Snapshot rows are the formatted, visible cells from this exact Answer.
+      // They have no action ID, cannot fetch more rows and remain usable on replay.
+      if(preview&&preview.rows.length<=total){
+       const {headers,rows,locale,localized}=preview;
+       tables.push({id,original,snapshot:true,page:0,total:rows.length,headers,rows,
+        ...(preview.columns?{columns:preview.columns,typedRows:preview.typedRows}:{}),
+        ...(total>rows.length?{matchedTotal:total}:{}),...(locale&&localized?{locale,localized}:{})});
+      }
+     }
+     for(const chart of charts){
+      const link=targets.get(String(chart.id));
+      if(link)chart.link=link;
+     }
+     if(charts.length||tables.length){
+      const {manifest,receipt}=describeInteractions(charts,tables,declared);
+      const payload={version:1,deliveryId,manifest,...(charts.length===1?{chart:charts[0]}:charts.length?{charts}:{}),
+       ...(!charts.length&&tables.length===1?{table:tables[0]}:tables.length?{tables}:{})};
+      await publish(name,JSON.stringify(payload));
+      Object.assign(sourceMessage,{interaction:{version:1,deliveryId,href:fileUrls.get(name)!}});
+      notices.push(receipt);
+     }
+    }catch{
+     for(const list of drills.values())for(const drill of list)actions.forget(drill.actionId);
+     for(const id of extraActions)views.forget(id);
+     drills.clear();
+     exec.signal?.throwIfAborted();
+     // 交互附件可选。保留已经发布的 Markdown、SVG 及报告，仍只投递一次 Answer。
+    }
+   }
+   const missing=new Map<number,string>();
+   for(const {chart,plan} of figures){
+    if(plan?.declarationAt!==undefined&&!drills.get(chart.id)?.length)
+     missing.set(plan.declarationAt,plan.binding+'.'+plan.axes.value+' 的下钻未通过模型检查或当前会话无法提供交互，已保留主图');
+   }
+   for(const [at,message] of missing)
+    notices.push(renderDiagnostics(request.source,[{at,stage:'runtime',severity:'warning',message}],'Warnings'));
+   const messageId=deliveryId;agent.inject({id:messageId,role:'user',source:sourceMessage,content:[{type:'text',text:'Answer delivered: '+deliveryId}]});
+   ticket?.delivered?.(messageId);
+   return {text:['Succeed\n-------\n- answer message: '+messageId+'\nThe Answer is delivered; do not repeat it. 本轮已经对用户可见。即使有警告也不要改稿重交，只说明实际限制。Use the following displayed data for observations; HTML/SVG reading is unnecessary.',...notices,result.dataDocument].join('\n\n')};
+   }finally{ticket?.release?.();}
   }
  })),{
   name:'dari_renew_context',description:pathUsage+' Start a fresh context time snapshot for this session. Subsequent dari_submit reads current data with the fresh snapshot.',parameters:pathParameters,output,
   async execute(args:{src_path:string},exec){const env=environment(exec);source(env.entry.root,args.src_path);contexts.delete(env.key);return {text:'Succeed\n-------\nContext renewed'};}
  }];
- return {tools,async infoContracts(points:any[],exec:ToolExec){
+ return {tools,drill:actions.drill,view:views.run,async infoContracts(points:any[],exec:ToolExec){
   exec.signal?.throwIfAborted();const entry=options.knowledge.ensureWorkspace(exec);
   const result=await modelRequest(entry,{method:'inspect',input:points},exec.signal);exec.signal?.throwIfAborted();return result;
- },dispose(){closed=true;for(const model of models.values())model.close();execution.close();for(const {child}of workers.values()){child.stdin.end();const timer=setTimeout(()=>{if(child.pid)try{process.kill(-child.pid,'SIGTERM');}catch{}},2000);timer.unref();child.once('exit',()=>clearTimeout(timer));}workers.clear();contexts.clear();}};
+ },dispose(){closed=true;actions.clear();views.clear();for(const model of models.values())model.close();execution.close();for(const {child}of workers.values()){child.stdin.end();const timer=setTimeout(()=>{if(child.pid)try{process.kill(-child.pid,'SIGTERM');}catch{}},2000);timer.unref();child.once('exit',()=>clearTimeout(timer));}workers.clear();contexts.clear();}};
 }

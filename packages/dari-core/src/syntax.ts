@@ -47,7 +47,7 @@ export function parse(source:string,findings?:Fault[]):Node[]{
   const stack:string[]=[];const closes:Record<string,string>={')':'(',']':'[','}':'{'};
   for(let i=start;i<ts.length-1;i++){
    const text=ts[i].text;
-   if(i>start&&['data','report','answer','type'].includes(text)&&(ts[i-1].text===';'||source.slice(ts[i-1].at+ts[i-1].text.length,ts[i].at).includes('\n'))){pos=i;return;}
+   if(i>start&&['data','report','answer','type','interaction'].includes(text)&&(ts[i-1].text===';'||source.slice(ts[i-1].at+ts[i-1].text.length,ts[i].at).includes('\n'))){pos=i;return;}
    if(['(','[','{'].includes(text))stack.push(text);else if(closes[text]===stack.at(-1))stack.pop();
    if(text===';'&&!stack.length){pos=i+1;return;}
   }
@@ -64,10 +64,52 @@ export function parse(source:string,findings?:Fault[]):Node[]{
   }
   const nodes=is('[')?children():[];return{k:'element',name,attrs,children:nodes,invalid,at:t.at};
  }
+ function interaction():Node{
+  const at=take().at,rules:Node[]=[];
+  need('!');need('{');
+  do{
+   const ruleAt=ts[pos].at;
+   need('on');const sourceAt=ts[pos].at,source=ident();
+   need('.');const fieldAt=ts[pos].at,field=ident();
+   const view=eat('in')?ident():undefined;
+   need('{');
+   do{
+    const kind=ident();
+    if(!['drill_down','filter','open_profile','navigate','action','drill_path'].includes(kind))
+     throw new Fault('Unknown interaction '+kind,ts[pos-1].at);
+    need('(');
+    const symbol=()=>{let name=ident();while(eat('::'))name+='::'+ident();return name;};
+    if(kind==='drill_down'||kind==='drill_path'){need('by');need(':');}
+    if(kind==='filter'){need('target');need(':');}
+    if(kind==='navigate'){need('to');need(':');}
+    const targetAt=ts[pos].at;
+    let target='',targetField,via,mode;
+    const path:string[]=[];
+    if(kind==='drill_path'){
+     need('[');do{path.push(symbol());}while(eat(','));need(']');target=path[0];
+    }else if(kind!=='open_profile')target=symbol();
+    if(kind==='filter'){need('.');targetField=ident();}
+    const targetEnd=ts[pos-1].at+ts[pos-1].text.length;
+    if(kind==='navigate'){need(',');need('via');need(':');via=symbol();}
+    if(kind==='open_profile'?!is(')'):eat(',')){
+     need('mode');need(':');mode=ident();
+     if(!['prefer','only','off'].includes(mode))throw new Fault('Expected prefer, only or off',ts[pos-1].at);
+    }
+    need(')');need(';');
+    rules.push({k:kind,source,field,view,target,targetField,via,mode,path,sourceAt,fieldAt,targetAt,targetEnd,at:ruleAt,end:ts[pos-1].at+1});
+   }while(!is('}'));
+   need('}');
+  }while(is('on'));
+  need('}');eat(';');
+  return {k:'interaction',rules,at,end:ts[pos-1].at+1};
+ }
  const declarations:Node[]=[];
  while(!is('<eof>')){
   const start=pos;let name:string|undefined;
-  try{const t=take();if(!['type','data','report','answer'].includes(t.text))throw new Fault('Use type, data, report or answer declarations',t.at);name=t.text==='answer'?'answer':ident();const annotation=t.text==='data'&&eat(':')?type():undefined;if(t.text==='answer'&&is('='))throw new Fault('Use answer tree! { Answer [...] }; without =',ts[pos].at);if(t.text!=='answer')need('=');if(t.text==='type'&&is('enum')&&ts[pos+1]?.text==='{')throw new Fault('Enum declarations belong to the model. Use a published Type::Variant or a type alias.',ts[pos].at);const value=t.text==='type'?type():expr();need(';');declarations.push({k:t.text==='type'?'type':'declaration',declarationKind:t.text,name,value,annotation,at:t.at});}
+  try{
+   if(is('interaction')){declarations.push(interaction());continue;}
+   const t=take();if(!['type','data','report','answer'].includes(t.text))throw new Fault('Use type, data, report, answer or interaction! declarations',t.at);name=t.text==='answer'?'answer':ident();const annotation=t.text==='data'&&eat(':')?type():undefined;if(t.text==='answer'&&is('='))throw new Fault('Use answer tree! { Answer [...] }; without =',ts[pos].at);if(t.text!=='answer')need('=');if(t.text==='type'&&is('enum')&&ts[pos+1]?.text==='{')throw new Fault('Enum declarations belong to the model. Use a published Type::Variant or a type alias.',ts[pos].at);const value=t.text==='type'?type():expr();need(';');declarations.push({k:t.text==='type'?'type':'declaration',declarationKind:t.text,name,value,annotation,at:t.at});
+  }
   catch(error){report(error);if(name)declarations.push({k:'invalid',name,at:ts[start].at});nextDeclaration(start);}
  }
  return declarations;

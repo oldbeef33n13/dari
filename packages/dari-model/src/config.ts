@@ -33,7 +33,7 @@ export interface DataSeerDeclaration {
 /** 部署 profile 的默认设置与宿主集成配置（VA 配置见 src/va.ts）。 */
 export interface PluginConfig extends DataSeerDeclaration {
   /** `dialect` 缺省由 `postgresEnv` 推导；`uqlExecutor` 是导出 openUqlExecutor 的模块路径，供 uql 方言执行 */
-  dari?: { service?:string; integration?:string; postgresEnv?:string; maxConcurrentExecutions?:number; dialect?:RemoteDialect; uqlExecutor?:string };
+  dari?: { service?:string; integration?:string; postgresEnv?:string; maxConcurrentExecutions?:number; dialect?:RemoteDialect; uqlExecutor?:string; locale?:'zh-CN'|'en-US' };
   vocabularyHelper?: boolean;
   vaPreset?: string;
   vaReasoningEffort?: string;

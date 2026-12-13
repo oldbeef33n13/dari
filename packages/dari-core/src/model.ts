@@ -79,7 +79,17 @@ export type AbstractDatasetUnion = {
     members?:{dataset:string;fields:[string,string][];constants?:[string,string][]}[];
     relations?:{symbol:string;peer:string;members:{dataset:string;relation?:string;reversed?:boolean;absent?:boolean}[]}[];
 };
+/** Localized display defaults refer to public symbols, never query output aliases. */
+export type ModelDisplayLabel = {
+    dataset:string; member:string; zh:string; en:string;
+    values?:readonly {value:string;zh:string;en:string}[];
+    format?:{
+        multiplier?:number; suffix?:string; decimals?:number; truncate?:boolean;
+        timeEncoding?:'EpochMillis'|'Rfc3339Text'; zeroIsNull?:boolean; timeZone?:string;
+    };
+};
 export type ModelCheckPort = {
+    displayLabels?:readonly ModelDisplayLabel[];
     contractId:string;
     implementationId:string;
     types?:Record<string,Type>;

@@ -1,4 +1,5 @@
 import {csvCells} from './csv.ts';
+import {chartPresentation,tablePresentation} from './table-presentation.ts';
 function readProjection(row:any,path:readonly string[]):any {
  let value=row;
  for(const segment of path){const unwrap=segment.endsWith('?'),key=unwrap?segment.slice(0,-1):segment;value=value[key];if(unwrap){if(value===null||value?.tag==='None')return null;if(value?.tag==='Some')value=value.value;}}
@@ -7,6 +8,7 @@ function readProjection(row:any,path:readonly string[]):any {
 import {calendarFunctions,utcBucket,calendarBucket} from './calendar.ts';
 import {formatValue} from './format.ts';
 import type {TimeFormat} from './time-display.ts';
+import type {TablePreview,TablePreviewOptions,FigureOutput,LineChartData} from './host.ts';
 import {timeFunctions,epochMillis} from './time-values.ts';
 import {timeType,sharedTypes} from './shared-types.ts';
 import {inSubnet} from './ipv4.ts';
@@ -14,7 +16,7 @@ import {same,show,projectionType,type Program,type Type} from './compiler.ts';
 import type {Node} from './syntax.ts';
 import {renderDiagnostics,type Diagnostic} from './diagnostics.ts';
 import type {SqlRow} from './database.ts';
-import type {ModelExecutionPort} from './model.ts';
+import type {IntentType,ModelExecutionPort,RemoteResult} from './model.ts';
 import {storage} from './model.ts';
 import {MAX_RESULT_ROWS,MAX_PRESENTATION_ROWS} from './plan.ts';
 import {createHash,randomUUID} from 'node:crypto';
@@ -51,13 +53,89 @@ export function validateClientTimeZone(p:Program, context:unknown, status:unknow
  if(diagnostics.length)throw Error(renderDiagnostics(p.source,diagnostics,phase==='check'?'CheckFailed':'SubmitFailed'));
 }
 
-export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{context?:unknown;clientTimeZoneStatus?:unknown;contextContractId?:string;model?:ModelExecutionPort}={}){
+function convert(t:Type,v:any,mode:'parse'|'decode'):any {
+ if(t.kind==='option')return v===null?null:convert(t.inner!,v,mode);
+ if(t.codec)return t.codec[mode](v);
+ if(t.kind==='nominal')return convert(t.inner!,v,mode);
+ if(t.kind==='schema'){
+  if(v===null||typeof v!=='object'||Array.isArray(v))throw Error('Expected Schema row');
+  if(mode==='parse'&&Object.keys(v).some(key=>!Object.hasOwn(t.fields!,key)))throw Error('Input/context Schema contains undeclared fields; check its contract again');
+  return Object.fromEntries(Object.entries(t.fields!).map(([key,field])=>[key,convert(field,v[key],mode)]));
+ }
+ if(mode==='decode'&&t.name==='Bool'&&(v===0||v===1))v=Boolean(v);
+ if(!validate(t,v))throw Error('Value violates '+(t.name??t.kind));return v;
+}
+function validate(t:Type,v:any):boolean {if(t.kind==='option')return v===null||validate(t.inner!,v);if(t.kind==='nominal')return validate(t.inner!,v);if(t.kind==='schema')return v!==null&&typeof v==='object'&&Object.entries(t.fields!).every(([k,t])=>Object.hasOwn(v,k)&&validate(t,v[k]));if(t.name==='Int'||t.name==='EpochMillis')return Number.isSafeInteger(v);if(t.name==='Float')return typeof v==='number'&&Number.isFinite(v);if(t.name==='Bool')return typeof v==='boolean';if(t.name==='Rfc3339')return typeof v==='string'&&/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(v)&&Number.isFinite(Date.parse(v));return typeof v==='string';}
+
+function checkedColumns(name:string,fields:Record<string,Type>,bound:number,result:RemoteResult){
+ const expected=Object.entries(fields).map(([name,t])=>({name,...storage(t)}));
+ if(!result||!Array.isArray(result.rows)||!Array.isArray(result.columns)||result.max_rows===undefined||!Number.isInteger(result.max_rows)||result.max_rows<0||result.max_rows>bound||result.columns.length!==expected.length||result.columns.some((c,i)=>c.name!==expected[i].name||c.type!==expected[i].type||c.nullable!==expected[i].nullable))throw Error('Model transform contradicts published type/bound: '+name);
+ if(result.rows.length>bound||result.rows.length>result.max_rows)throw Error('Model result exceeds published row bound: '+name);
+ return expected;
+}
+/** Decode the result of an independently proved page with the same codecs as the initial render. */
+export function decodeTableRows(name:string,fields:Record<string,Type>,bound:number,result:RemoteResult){
+ const columns=checkedColumns(name,fields,bound,result);
+ return result.rows.map(row=>{
+  if(!row||Array.isArray(row)||Object.keys(row).length!==columns.length)throw Error('Unexpected table row');
+  return Object.fromEntries(columns.map(({name:key,nullable})=>{
+   if(!Object.hasOwn(row,key)||(!nullable&&row[key]===null))throw Error('Invalid table cell');
+   const v=convert(fields[key],row[key],'decode');
+   return [key,v&&typeof v==='object'&&typeof v.tag==='string'?display(v):v];
+  }));
+ });
+}
+
+// A calendar day is stored as the UTC instant of local midnight. Follow just
+// the checked X projection through regroup keys, including device/day means.
+function dayZoneParameter(intent:IntentType,key:string):number|undefined{
+ if(intent.pair)return;
+ const projection=intent.steps.findLast(step=>step.kind==='project')?.value;
+ if(projection?.kind!=='record')return;
+ const field=projection.fields[key];
+ if(field?.kind==='calendar_bucket'&&field.unit==='Day'&&field.timeZone.kind==='parameter')return field.timeZone.index;
+ if(!intent.regroup||intent.branches?.length!==1||field?.kind!=='output')return;
+ const group=intent.steps.find(step=>step.kind==='group_by')?.value;
+ const input=group?.kind==='record'?group.fields[field.name]:undefined;
+ if(input?.kind==='output')return dayZoneParameter(intent.branches[0],input.name);
+}
+
+export type AnswerChart={id:string} & ((LineChartData & {kind?:'line'}) |
+ {kind:'figure';title:string;figure:NonNullable<FigureOutput['interactiveFigure']>});
+export type CategorySource={
+ name?:string;view?:string;interactions?:Program['interactions'];
+ chartId:string;binding:import('./compiler.ts').Binding;parameters:unknown[];
+ column:string;rows:SqlRow[];categories:NonNullable<FigureOutput['categoryRows']>;
+};
+/** Available only to the trusted host. Never include raw rows or bindings in a chart attachment. */
+export type LineSource={
+ name:string;
+ sourceAt?:number;
+ binding:import('./compiler.ts').Binding;
+ interactions:Program['interactions'];
+ parameters:unknown[];
+ rows:SqlRow[];
+ spec:Record<string,unknown>;
+ chart:import('./host.ts').LineChartData&{id?:string};view?:string;
+};
+/** Server-only source. Only the original Markdown and display cells may reach the client. */
+export type TableSource={
+ view?:string;
+ name:string;binding:import('./compiler.ts').Binding;parameters:unknown[];spec:Record<string,unknown>;
+ ordinal?:number;preview?:TablePreview;serverPage?:false;
+ locale?:'zh-CN'|'en-US';alternateSpec?:Record<string,unknown>;
+ scales?:Record<string,NonNullable<Type['presentation']>>;
+ total:number;original:string;
+};
+export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{locale?:'zh-CN'|'en-US';context?:unknown;clientTimeZoneStatus?:unknown;contextContractId?:string;model?:ModelExecutionPort;onLine?:(source:LineSource)=>void;onLineBlock?:(source:LineSource,chartId:string)=>void;onCategory?:(source:CategorySource)=>void;onTable?:(source:TableSource)=>void;bindParameters?:(name:string,values:unknown[])=>unknown[]}={}){
  const model=execution.model;
  if(p.model&&(!model||model.contractId!==p.modelContractId||model.implementationId!==p.modelImplementationId||p.model.contractId!==p.modelContractId||p.model.implementationId!==p.modelImplementationId))throw Error(renderDiagnostics(p.source,[{at:0,message:'Model contract changed; check the plan again',stage:'runtime',code:'stale-model-proof',reason:'当前模型身份或实现与检查时不同，已有查询证明不能复用',suggestion:'对同一稿件重新执行检查，再提交；不要修改业务口径或放宽类型'}],'SubmitFailed'));
  if(p.contextContractId!==execution.contextContractId)throw Error(renderDiagnostics(p.source,[{at:0,message:'Context contract changed; check the plan again',stage:'runtime',code:'stale-context-proof',reason:'当前 context 的类型契约与检查时不同',suggestion:'确认上下文契约后重新检查同一稿件，再提交'}],'SubmitFailed'));
  const context=execution.context;
  validateClientTimeZone(p,context,execution.clientTimeZoneStatus,'submit');
  let chartSerial=0;
+ let interactionChart:(LineChartData & {id:string})|undefined;
+ const interactionCharts:AnswerChart[]=[];
  let dataScope='answer';
  const dataSections=new Map<string,string[]>(),includedReports=new Set<string>();
  const recordData=(key:string,text:string)=>{const parts=dataSections.get(dataScope)??[];parts.push('## '+dataScope+'/'+key+'\n\n'+text);dataSections.set(dataScope,parts);};
@@ -75,11 +153,9 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
   const cached=remoteRows.get(name);if(cached)return cached;
   const b=p.bindings.get(name)!,bound=b.result?.maxRows;
   if(bound===undefined||bound>MAX_RESULT_ROWS)throw Error('Remote execution requires a proven bound <= '+MAX_RESULT_ROWS+': '+name);
-  const parameters=b.parameters!.map(value),startedAt=new Date().toISOString(),start=performance.now();queries++;
+  const values=b.parameters!.map(value),parameters=execution.bindParameters?.(name,values)??values,startedAt=new Date().toISOString(),start=performance.now();queries++;
   const result=model!.execute(b.modelPlan,parameters,b.includeTotal);
-  const expected=Object.entries(b.result!.element.fields!).map(([name,t])=>({name,...storage(t)}));
-  if(!result||!Array.isArray(result.rows)||!Array.isArray(result.columns)||result.max_rows===undefined||!Number.isInteger(result.max_rows)||result.max_rows<0||result.max_rows>bound||result.columns.length!==expected.length||result.columns.some((c,i)=>c.name!==expected[i].name||c.type!==expected[i].type||c.nullable!==expected[i].nullable))throw Error('Model transform contradicts published type/bound: '+name);
-  if(result.rows.length>bound||result.rows.length>result.max_rows)throw Error('Model result exceeds published row bound: '+name);
+  const expected=checkedColumns(name,b.result!.element.fields!,bound,result);
   if(b.pivot){
    const {index,columns,values,max_rows,max_columns}=b.pivot;
    const packed=result.pivot;
@@ -144,19 +220,6 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
   return t.codec?t.codec.encode(v):typeof v==='boolean'?Number(v):v;
  }
  const operand=(n:Node)=>{const v=value(n);let t=expressionType(n);if(t?.kind==='option')t=t.inner;return t&&timeType(t)&&v!==null?epochMillis(v):t?.codec?.variants?encodeValue(t,v):v;};
- function convert(t:Type,v:any,mode:'parse'|'decode'):any {
-  if(t.kind==='option')return v===null?null:convert(t.inner!,v,mode);
-  if(t.codec)return t.codec[mode](v);
-  if(t.kind==='nominal')return convert(t.inner!,v,mode);
-  if(t.kind==='schema'){
-   if(v===null||typeof v!=='object'||Array.isArray(v))throw Error('Expected Schema row');
-   if(mode==='parse'&&Object.keys(v).some(key=>!Object.hasOwn(t.fields!,key)))throw Error('Input/context Schema contains undeclared fields; check its contract again');
-   return Object.fromEntries(Object.entries(t.fields!).map(([key,field])=>[key,convert(field,v[key],mode)]));
-  }
-  if(mode==='decode'&&t.name==='Bool'&&(v===0||v===1))v=Boolean(v);
-  if(!validate(t,v))throw Error('Value violates '+(t.name??t.kind));return v;
- }
- function validate(t:Type,v:any):boolean {if(t.kind==='option')return v===null||validate(t.inner!,v);if(t.kind==='nominal')return validate(t.inner!,v);if(t.kind==='schema')return v!==null&&typeof v==='object'&&Object.entries(t.fields!).every(([k,t])=>Object.hasOwn(v,k)&&validate(t,v[k]));if(t.name==='Int'||t.name==='EpochMillis')return Number.isSafeInteger(v);if(t.name==='Float')return typeof v==='number'&&Number.isFinite(v);if(t.name==='Bool')return typeof v==='boolean';if(t.name==='Rfc3339')return typeof v==='string'&&/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(v)&&Number.isFinite(Date.parse(v));return typeof v==='string';}
  function value(n:Node):any {
   if(n.k==='ref'&&n.path.length===2&&['fetched_count','total_count'].includes(n.path[1])&&
      !scopes.some(scope=>Object.hasOwn(scope,n.path[0]))&&p.bindings.get(n.path[0])?.type.kind==='table'){
@@ -270,8 +333,19 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
   return p.host?.formatValue?p.host.formatValue(t,v,digits,format):formatValue(t,v,digits,format);
  }
  function resolvedTimeFormat(format:any):TimeFormat|undefined {return format?{...(format.date_style?{date_style:format.date_style}:{}),...(format.time_zone?{time_zone:value(format.time_zone)}:{})}:undefined;}
+ const tables=new Map<Node,ReturnType<typeof tablePresentation>>();
+ function previewOptions(n:Node):TablePreviewOptions|undefined{
+  if(!execution.onTable||dataScope!=='answer'||n.name!=='Table')return;
+  const table=tables.get(n)!;
+  return 'locale' in table?{locale:table.locale,alternateSpec:table.alternateSpec}:{};
+ }
+ const viewerZone=execution.clientTimeZoneStatus==='resolved'?(context as {timeZone?:string}|null)?.timeZone:undefined;
  function presentationSpec(n:Node):any {
+  const cached=tables.get(n);
+  if(cached)return cached.spec;
   const spec={...n.checkedSpec,...(n.checkedTimeFormats?{formats:Object.fromEntries(Object.entries(n.checkedTimeFormats).map(([key,format])=>[key,resolvedTimeFormat(format)]))}:{})};
+  // This channel is populated from model metadata only, never from a tree.
+  delete spec.displayFormats;
   const sort=n.checkedSortHeader;
   if(n.checkedValueLabels){
    spec.value_labels=Object.fromEntries(Object.entries(n.checkedValueLabels).map(([key,config])=>{
@@ -288,8 +362,29 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
     return [key,{fallback:fallback?value(fallback):undefined,entries:[...labels]}];
    }));
   }
-  if(sort)spec.labels={...spec.labels,[sort.column]:(spec.labels?.[sort.column]??sort.column)+(sort.direction==='asc'?' ↑':' ↓')};
-  return spec;
+  const name=n.attrs.find((a:Node)=>a.name==='data')?.value.path[0];
+  const source=p.bindings.get(name);
+  const intent=source?.pivot?undefined:source?.intent;
+  if(n.name==='LineChart'&&intent&&typeof spec.x==='string'&&!Object.hasOwn(spec.formats??{},spec.x)){
+   const index=dayZoneParameter(intent,spec.x);
+   const zone=index===undefined?undefined:acquisitions.find(item=>item.binding===name)?.parameters[index];
+   if(typeof zone==='string')spec.formats={...spec.formats,[spec.x]:{time_zone:zone,date_style:'Date'}};
+  }
+  const locale=execution.locale==='en-US'?'en-US':'zh-CN';
+  if(n.name==='Table'){
+   const presentation=tablePresentation(intent,p.model?.displayLabels,spec,sort,locale,viewerZone,
+    n.checkedFields,source?.type.inner?.fields);
+   tables.set(n,presentation);
+   return presentation.spec;
+  }
+  if(!intent||!p.model?.displayLabels?.length||!p.host)return spec;
+  return chartPresentation(intent,p.model.displayLabels,spec,locale,viewerZone,key=>{
+   // Let the host decide whether the checked axis is categorical and the
+   // component accepts this mapping. Reuse compiler-style empty lookup samples.
+   const value_labels={...n.checkedSpec.value_labels,[key]:{entries:[]}};
+   try{p.host!.checkFigure(n.name,{...n.checkedSpec,value_labels},n.checkedFields);return true;}
+   catch{return false;}
+  });
  }
  function componentValue(n:Node):any {
   const attrs=Object.fromEntries(n.attrs.map((a:Node)=>[a.name,a.value]));
@@ -316,9 +411,9 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
  function renderChart(n:Node):import('./host.ts').FigureOutput {
   const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));const ref=(key:string)=>a[key].path[0];
   for(const key of ['data','nodes'])if(a[key]){const b=p.bindings.get(ref(key));if(b?.result?.maxRows===undefined||b.result.maxRows>MAX_PRESENTATION_ROWS||(!b.pivot&&binding(ref(key)).length>MAX_PRESENTATION_ROWS))throw Error('Presentation requires a proven and actual bound <= '+MAX_PRESENTATION_ROWS);}
-  const withTotal=(figure:import('./host.ts').FigureOutput):import('./host.ts').FigureOutput=>{
+  const withTotal=(figure:import('./host.ts').FigureOutput,pivotRows?:number):import('./host.ts').FigureOutput=>{
    if(figure.kind!=='table')return figure;
-   const {fetched_count,total_count}=tableCounts(ref('data'));
+   const {fetched_count,total_count}=pivotRows===undefined?tableCounts(ref('data')):{fetched_count:pivotRows,total_count:pivotRows};
    const summary=fetched_count<total_count?`共 ${total_count} 条，展示 ${fetched_count} 条`:`共 ${total_count} 条`;
    return {...figure,content:summary+'\n\n'+figure.content,
     html:'<p>'+html(summary)+'</p>'+(figure.html??''),dataText:summary+'\n\n'+(figure.dataText??figure.content)};
@@ -363,7 +458,8 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
     displayRows.map(row=>'<tr>'+row.map(value=>'<td>'+ (value==null?'':html(value))+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
    const csv=csvCells([csvHeaders,...csvRows]);
    const fence='`'.repeat(Math.max(3,...(csv.match(/`+/g)??[]).map(run=>run.length+1)));
-   return withTotal({kind:'table',content,html:tableHtml+(rows.length?'':'<p>无数据</p>'),title:spec.title,dataText:fence+'csv\n'+csv+'\n'+fence});
+   const tablePreview=previewOptions(n)?{headers,rows:displayRows.map(row=>row.map(cell=>String(cell??'')))}:undefined;
+   return withTotal({kind:'table',content,html:tableHtml+(rows.length?'':'<p>无数据</p>'),title:spec.title,dataText:fence+'csv\n'+csv+'\n'+fence,tablePreview},displayRows.length);
   }
   if(n.checkedSpec&&p.host){
    const rows=(name:string)=>binding(name).map((row:any)=>Object.fromEntries(Object.entries(row).map(([k,v]:[string,any])=>[k,v&&typeof v==='object'&&typeof v.tag==='string'?display(v):v])));
@@ -377,7 +473,10 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
      row[pivot.values]=pivotCell(raw[i][pivot.values]);
     }
    }
-   try{return withTotal(p.host.renderFigure(n.name,presentationSpec(n),data,n.checkedFields,nodes));}
+   try{
+    const spec=presentationSpec(n);
+    return withTotal(p.host.renderFigure(n.name,spec,data,n.checkedFields,nodes,previewOptions(n)));
+   }
    catch(error){
     const asset=[...p.bindings].filter(([,b])=>b.kind==='tree'&&b.ast.root.at<=n.at).sort((a,b)=>b[1].ast.root.at-a[1].ast.root.at)[0]?.[0];
     const message=n.name+'(data = '+ref('data')+'): '+(error as Error).message;
@@ -386,17 +485,33 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
   }
   const field=(key:string)=>{const projection=a[key],contract=projection.checkedType,row=p.bindings.get(ref('data'))!.result!.element;if(contract?.kind!=='projection'||!same(contract.input,row)||!same(contract.output,projectionType(row,projection.path)))throw Error('Field projection does not match its checked row contract');return projection.path.join('.');};
   if(n.name==='Table'){
-   const spec=presentationSpec(n),fields=n.checkedFields,rows=binding(ref('data')),columns=spec.columns??Object.keys(fields),labels=spec.labels??{};
-   const cell=(row:SqlRow,key:string)=>{
+   const spec=presentationSpec(n),fields=n.checkedFields,rows=binding(ref('data')),columns=spec.columns??Object.keys(fields);
+   const cell=(row:SqlRow,key:string,spec:any)=>{
     const mapping=Object.hasOwn(spec.value_labels??{},key)?spec.value_labels[key]:undefined;
     const input=Object.hasOwn(row,key)?row[key]:readProjection(row,key.split('.'));
     const identity=input&&typeof input==='object'&&'tag' in input?display(input):input;
     return mapping?.entries.find(([value]:[unknown,string])=>value===identity)?.[1]
      ??mapping?.fallback??presented(fields[key],input,spec.precision,spec.formats?.[key]);
    };
-   const content='| '+columns.map((key:string)=>md(labels[key]??key)).join(' | ')+' |\n| '+columns.map(()=>'---').join(' | ')+' |\n'+rows.map((row:any)=>'| '+columns.map((key:string)=>md(cell(row,key))).join(' | ')+' |').join('\n');
-   const tableHtml='<table><thead><tr>'+columns.map((key:string)=>'<th>'+html(labels[key]??key)+'</th>').join('')+'</tr></thead><tbody>'+rows.map((row:any)=>'<tr>'+columns.map((key:string)=>'<td>'+html(cell(row,key))+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
-   return withTotal({kind:'table',content,html:tableHtml+(rows.length?'':'<p>无数据</p>'),title:spec.title});
+   const cells=(presentation:any)=>({
+    headers:columns.map((key:string)=>presentation.labels?.[key]??key),
+    rows:rows.map((row:SqlRow)=>columns.map((key:string)=>display(cell(row,key,presentation))))
+   });
+   const shown=cells(spec);
+   const content='| '+shown.headers.map(md).join(' | ')+' |\n| '+columns.map(()=>'---').join(' | ')+' |\n'+shown.rows.map((row:string[])=>'| '+row.map(md).join(' | ')+' |').join('\n');
+   const tableHtml='<table><thead><tr>'+shown.headers.map((key:string)=>'<th>'+html(key)+'</th>').join('')+'</tr></thead><tbody>'+shown.rows.map((row:string[])=>'<tr>'+row.map(value=>'<td>'+html(value)+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+   const figure=withTotal({kind:'table',content,html:tableHtml+(rows.length?'':'<p>无数据</p>'),title:spec.title});
+   const options=previewOptions(n);
+   if(!options)return figure;
+   try{
+    const {locale,alternateSpec}=options;
+    const tablePreview:TablePreview=shown;
+    if(locale&&alternateSpec){
+     tablePreview.locale=locale;
+     tablePreview.localized={[locale==='en-US'?'zh-CN':'en-US']:cells({...spec,...alternateSpec})};
+    }
+    return {...figure,tablePreview};
+   }catch{return figure;}
   }
   if(n.name==='ColumnChart'){
    const rows=binding(ref('data')).map((row:any)=>({...row,...Object.fromEntries(['x','value'].map(key=>[a[key].path.join('.'),readProjection(row,a[key].path)]))})),x=field('x'),y=field('value'),width=Math.max(320,rows.length*80),height=240,max=Math.max(1,...rows.map((r:any)=>Number(r[y]??0)));
@@ -415,8 +530,58 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
   if(n.name==='Report')return {kind:'report',title:a.title?.value,html:reportNode(n,{charts:0,tables:0})};
   if(n.checkedSpec||n.name==='ColumnChart'){
    const figure=renderChart(n),label=figureLabel(figure.kind,numbers),caption=label+(figure.title?'：'+figure.title:'');recordData((figure.kind==='table'?'tables/':'figures/')+(figure.kind==='table'?numbers.tables:numbers.charts),figure.dataText??(figure.kind==='table'?figure.content:''));
-   if(figure.kind==='table')return '**'+md(caption)+'**\n\n'+figure.content;
-   const name='chart_'+(++chartSerial);artifacts[name+'.svg']=figure.content;return '!['+md(caption)+']('+name+'.svg)\n\n'+md(caption);
+   if(figure.kind==='table'){
+    const original='**'+md(caption)+'**\n\n'+figure.content;
+    if(execution.onTable&&dataScope==='answer'&&n.name==='Table'){
+     const data=ref('data'),binding=p.bindings.get(data),total=tableTotals.get(data);
+     const acquisition=acquisitions.find(item=>item.binding===data);
+     const serverPage=binding?.intent&&!binding.pivot&&binding.includeTotal&&acquisition&&total!==undefined&&!n.checkedPaths?.length;
+     const preview=figure.tablePreview;
+     if(binding&&(serverPage||preview)){
+      try{
+       execution.onTable({name:data,view:n.checkedView,binding,parameters:acquisition?.parameters??[],...tables.get(n)!,
+        ordinal:numbers.tables,total:total??preview!.rows.length,original:original.trimEnd(),
+        ...(serverPage?{}:{serverPage:false}),...(preview?{preview}:{})});
+      }catch{/* An optional interaction must not suppress the rendered table. */}
+     }
+    }
+    return original;
+   }
+   const name='chart_'+(++chartSerial);
+   artifacts[name+'.svg']=figure.content;
+   if(dataScope==='answer'&&numbers.charts<=16){
+    if(figure.lineChart){
+     const line={id:name,...figure.lineChart};
+     interactionCharts.push(line);
+     // A declaration scopes drill permissions, never the visibility of neighbouring charts.
+     const data=ref('data');
+     const declarations=p.interactions.filter(i=>i.valid&&(i.kind==='drill_down'||i.kind==='drill_path'));
+     const eligible=!declarations.length||declarations.some(i=>i.source===data&&i.field===n.checkedSpec.value&&(!i.view||i.view===n.checkedView));
+     if(eligible&&!interactionChart)interactionChart=line;
+     const first=interactionChart===line;
+     if(execution.onLineBlock||first&&execution.onLine){
+      const binding=p.bindings.get(data),rows=remoteRows.get(data);
+      const acquisition=acquisitions.find(item=>item.binding===data);
+      if(binding?.intent&&rows&&acquisition&&rows.length===figure.lineChart.rows.length){
+       try{
+        const source={name:data,view:n.checkedView,sourceAt:n.at,binding,interactions:p.interactions,rows,parameters:acquisition.parameters,spec:n.checkedSpec,chart:line};
+        execution.onLineBlock?.(source,name);
+        if(first)execution.onLine?.(source);
+       }catch{/* Unavailable actions do not invalidate a visible figure. */}
+      }
+     }
+    }else if(figure.interactiveFigure){
+     interactionCharts.push({id:name,kind:'figure',title:figure.title||label,figure:figure.interactiveFigure});
+     if(execution.onCategory&&figure.categoryRows){
+      const data=ref('data'),binding=p.bindings.get(data),rows=remoteRows.get(data);
+      const acquisition=acquisitions.find(item=>item.binding===data);
+      const column=n.name==='BarChart'?n.checkedSpec.category:n.checkedSpec.x;
+      if(binding?.intent&&rows&&acquisition&&typeof column==='string')
+       execution.onCategory({chartId:name,name:data,view:n.checkedView,interactions:p.interactions,binding,parameters:acquisition.parameters,column,rows,categories:figure.categoryRows});
+     }
+    }
+   }
+   return '!['+md(caption)+']('+name+'.svg)\n\n'+md(caption);
   }
 
   const children=()=>n.children.map((c:Node)=>render(c,numbers)).join(['p','span','a','code','pre','li','h1','h2','h3','strong','em'].includes(n.name)?'':'\n\n');
@@ -445,5 +610,7 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
   }
   const s=children();return /^h[123]$/.test(n.name)?'#'.repeat(Number(n.name[1]))+' '+s:n.name==='strong'?'**'+s+'**':n.name==='em'?'*'+s+'*':s;
  }
- const answer=binding(p.answer);const dataDocument=['answer',...includedReports].flatMap(scope=>{const values=valueSections.get(scope);return [...(dataSections.get(scope)??[]),...(values?.length?['## '+scope.replace(/^reports\//,'report/')+'/values\n\n'+values.join('\n')]:[])];}).join('\n\n');return {answer,artifacts,queries,dataDocument,deliveryId:runId,values:Object.fromEntries([...cache].filter(([name])=>!p.bindings.get(name)?.internal))};
+ const answer=binding(p.answer);const dataDocument=['answer',...includedReports].flatMap(scope=>{const values=valueSections.get(scope);return [...(dataSections.get(scope)??[]),...(values?.length?['## '+scope.replace(/^reports\//,'report/')+'/values\n\n'+values.join('\n')]:[])];}).join('\n\n');
+ return {answer,artifacts,queries,dataDocument,deliveryId:runId,...(interactionChart?{interactionChart}:{}),
+  interactionCharts,values:Object.fromEntries([...cache].filter(([name])=>!p.bindings.get(name)?.internal))};
 }

@@ -14,8 +14,9 @@ import { OBJECT_OUTPUT } from '@local/dari-model';
 interface AskArgs { query?: string }
 
 /** Public knowledge consultation and DARI lifecycle tools. */
-export function createTools({ knowledge, va, timeContext, attachments, approval, filePolicy, config }: {
+export function createTools({ knowledge, va, timeContext, attachments, approval, filePolicy, config, drillEnabled }: {
   knowledge: Knowledge;
+  drillEnabled?: (exec: ToolExec) => boolean;
   filePolicy?:()=>FilePolicyService|undefined;
   attachments?:()=>AttachmentsService|undefined;
   approval?:()=>ApprovalService|undefined;
@@ -23,7 +24,7 @@ export function createTools({ knowledge, va, timeContext, attachments, approval,
   timeContext: TimeContext;
   log: LogFn;
   config: PluginConfig | undefined;
-}): ToolDefinition[] & { dispose(): void; infoContracts?:(points:any[],exec:ToolExec)=>Promise<Record<string,unknown>> } {
+}): ToolDefinition[] & Omit<ReturnType<typeof createDariTools>, 'tools'> {
   const definitions: ToolDefinition[] = [
     {
       name: 'dari_vocab',
@@ -58,6 +59,6 @@ export function createTools({ knowledge, va, timeContext, attachments, approval,
       },
     },
   ];
-  const drafts:{tools:ToolDefinition[];dispose:()=>void;infoContracts?:(points:any[],exec:ToolExec)=>Promise<Record<string,unknown>>} = createDariTools({config:config?.dari,knowledge,timeContext,attachments});
-  return Object.assign([...definitions, reportExtractDariTool({knowledge,approval,filePolicy}), removeFileTool({knowledge,approval,filePolicy}), moveEntryTool({knowledge,approval,filePolicy}), ...drafts.tools], { dispose: drafts.dispose, ...(drafts.infoContracts?{infoContracts:drafts.infoContracts}:{}) });
+  const { tools, ...services } = createDariTools({config:config?.dari,knowledge,timeContext,attachments,drillEnabled});
+  return Object.assign([...definitions, reportExtractDariTool({knowledge,approval,filePolicy}), removeFileTool({knowledge,approval,filePolicy}), moveEntryTool({knowledge,approval,filePolicy}), ...tools], services);
 }

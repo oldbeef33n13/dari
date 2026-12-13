@@ -12,6 +12,12 @@
 
 图表直接内联于 Answer 或 Report；UseReport 引用报告。报告保留源码、上下文和执行元数据，SVG 内嵌最终输入 CSV 与 spec。`report_extract_dari({src,sink})` 提取源码和历史执行上下文。工作区文件按需用 `move_entry` 移动或改名，用 `remove_file` 删除单个文件。
 
+## 设备与站点明细回查
+
+普通分析稿沿用自动推导。可用 [interaction!](src/help/delivery.md) 声明目标。宿主先让模型检查派生查询，用户选定后再按所选行复检并执行。单个动作通过 `chart.drill` 发布，两个动作通过 `chart.drills` 发布，均由服务端分配独立动作编号。语义无效或冲突的声明在工具回执中显示位置，保留主图。
+
+DSH Web 通过 Connection 为交付动作的会话注册 `POST /api/dari/drill/<sessionId>`，沿用宿主认证，仅允许 owner 访问。请求使用 `application/json` 和 `X-Dari-Action: drill`，携带 `sessionId`、`deliveryId`、`chartId`、`version` 和 `actionId`。选点回查另传零基行号 `row`。视图请求用 `action` 区分改期、表格、档案与明细导航。表格参数只能引用可见列编号或已校验的联动选项。档案、站点子项及前后页仅凭动作标识查找服务端已保存的选择。插件卸载、会话被替换或归档后，原动作失效。没有 Web 通道时仍按原流程交付图表。
+
 ## 模型与运行配置
 
 部署 profile 的插件 config 提供默认领域、模型和只读数据库，路径使用绝对路径。VA、知识导航与 DARI 类型证明、执行共用同一模型，由 Node 内置 WebAssembly 引擎加载：
