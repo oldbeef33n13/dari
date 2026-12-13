@@ -46,9 +46,10 @@ export function profileField(binding:Binding,keys:string[]):string|undefined{
 function pageIntent(binding?:Binding,count=PAGE_SIZE):{intent:IntentType;deviceBase:boolean}|undefined{
  const q=binding?.intent;
  if(!binding?.includeTotal||binding.pivot||!q)return;
- if(!q.regroup&&(q.branches||q.steps.some(s=>s.kind==='cast_as'))){
+ if(q.branches||q.steps.some(s=>s.kind==='cast_as')){
   const intent=unionPageIntent(binding,count);
-  return intent&&{intent,deviceBase:true};
+  if(intent)return {intent,deviceBase:true};
+  if(!q.regroup)return;
  }
  const detail=tableDetail(q);
  if(!detail)return;

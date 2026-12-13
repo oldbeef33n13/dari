@@ -12,10 +12,11 @@ export function unionPageIntent(binding:Binding,count:number):IntentType|undefin
  const q=binding?.intent,fields=binding?.result?.element.fields;
  if(!binding?.includeTotal||binding.pivot||binding.result?.container!=='table'||!fields||
     !Number.isSafeInteger(count)||count<1||count>MAX_RESULT_ROWS||
-    !q||q.regroup||q.pair||q.steps.length<2)return;
- // After folding a resource_kind filter the compiler inlines a sole survivor.
- // Validate its cast and projection exactly like any other union branch, but
- // preserve the original plan shape when rechecking it with the model.
+    !q||q.pair||q.steps.length<2)return;
+ // v4 can keep a single surviving member in a regroup wrapper. Only
+ // order_by + take may follow the direct cast and projection, so neither
+ // aggregation nor an outer projection can change the member's identity.
+ if(q.regroup&&q.branches?.length!==1)return;
  if(q.branches&&(!q.branches.length||q.nodes.length||q.steps.length!==2))return;
  const sources=q.branches??[{...q,steps:q.steps.slice(0,-2)}];
  const [order,take]=q.steps.slice(-2);
@@ -70,7 +71,7 @@ export function unionResultFields(binding:Binding,shape:Type):Record<string,Type
 export function deviceProjection(intent:IntentType,deviceBase:boolean,keys:string[]){
  // Optional projection wrappers may rename, replace or merge leaf fields.
  // Never use an inner alias as the visible identity of an outer result.
- if(intent.regroup)return;
+ if(intent.regroup&&!deviceBase)return;
  const branch=intent.branches?.[0]??intent;
  const project=branch.steps.find(s=>s.kind==='project');
  if(!project||project.value.kind!=='record')return;
