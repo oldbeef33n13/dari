@@ -61,6 +61,10 @@ data topname = query_remote! {
 
 有限算术、lookup、unwrap_or、round、concat、case_when、is_some/is_none 和记录映射放在前序表达式。语言不开放手写函数、递归、循环和任意代码执行。tree! 组织组件、文本、引用和展示条件，UseValue 只接受 a.b.c 形式的直接标量引用。
 
+远端表格的直接投影和 `to_datetime_utc` 时间列可继承模型发布的 `ontology.display_labels`。按数据集和来源成员匹配，输出别名不影响识别。表头和枚举独立覆盖，`spec.labels` 指定的表头和 `spec.value_labels` 指定的整列映射优先。无元数据时显示投影名和原值。数据服务的 `resolve` 请求可用 `locale` 选择 `zh-CN`（默认）或 `en-US`。已登记的时间转换列优先采用显式时区，其次采用已确认的请求时区。显示规则不改变查询、分组键和排序。
+
+受信任的模型加载器还可读取与模型同目录同主名的 `.presentation.json`。文件必须匹配当前模型的 SHA-256，加载器逐项核对公开成员、枚举变体和格式。模型已有名称优先，展示文件补全其他列及单位、倍率、精度、缺失时间和默认时区。执行阶段使用检查时已确认的规则。简单折线图、面积图和柱条图可继承直接投影的数值单位与倍率。指定单位、堆叠或双轴等情况仍使用图表自身的规则。聚合、计算列和无法确定来源的投影保留原有行为。
+
 远端按封闭枚举分类统计，并按数量降序展示完整分组。枚举能证明结果符合展示上界时，可省略 `take`。需要取前 N 且数量可能并列时，追加模型发布的稳定排序键。饼图直接使用查询结果。分类标签在图表的 `spec.value_labels` 中映射。
 
 ```dari
@@ -257,6 +261,25 @@ query_remote! { ... } 与 context! { ... } 是具有专门语义的宏入口。c
 `data x = do { let a = ...; a };` 表达局部纯计算。let 不可变、按依赖顺序声明、仅块内可见，末尾表达式决定返回类型。do 可以嵌套或引用数据节点，不能嵌入 context!/query_remote!/tree! 或输入、取数入口；关系处理放在独立 query_remote! 数据节点中。缓存边界由顶层 data 决定，do 不创建缓存节点。
 
 图表及 Table 直接内联在 answer 或 report 的 tree! 中。answer 中图表生成 SVG 附件及 Markdown 图片引用，Table 输出 Markdown；report 中图表及表格嵌入 HTML。两处保留 spec 与最终展示输入数据，分别渲染，不共享渲染缓存；引用同一 data 节点仍共享单次 resolve 内的数据结果。
+
+## 声明交互及作用范围
+
+顶层 `interaction!` 可为图中已有的指标指定首选下钻目标。省略时由宿主自动判断可用动作。下例假设 `daily` 是远端查询结果表，Answer 使用 `LineChart(data = daily, spec = {x: $.day, series: $.category, value: $.memory})`，查询已通过设备关联到站点。
+
+```text
+interaction! {
+    on daily.memory {
+        drill_down(by: ic::SITE);
+    }
+}
+```
+
+- `on` 引用结果绑定名和投影字段名。数值下钻的 `by` 只能使用已出现在查询中的数据集。声明可以放在 `answer` 前后，块末尾分号可省略，动作末尾的分号必需。声明自身不执行查询。
+- 可对 Answer 中的组件指定唯一的 `view="trend"`。在 `on daily.cpu in trend` 中只控制这一张图。省略 `in` 时，规则应用于匹配该字段的视图。相同声明去重，同一范围内相互冲突的下钻规则会停用该动作。
+- `drill_down(by: ic::SITE, mode: prefer);` 优先站点，保留其他可用目标。省略 `mode` 等价于 `only`，`off` 关闭该范围的下钻。IC 宿主还支持 `drill_path(by: [ic::SITE, ic::NETWORK_DEVICE]);`。
+- 分类图的 `filter(target: details.severity);` 可用结果绑定或视图名定位明细。目标字段必须对应同一原始维度和查询范围。`prefer` 排在其他匹配目标之前，`off` 排除该表。
+- 设备名称列可同时指定 `open_profile();`、`navigate(to: ic::SITE, via: ic::DEVICE_BELONGS_TO_SITE);`、`action(ic::current_alarms);`。实现和可用名单由宿主提供。关闭该列档案用 `open_profile(mode: off);`。
+- 语法错误会阻止执行。无效的来源、字段、目标或路径产生带位置的警告，主结果仍可交付。宿主只对支持的细分方式开放动作，仍需校验原始分组、指标、权限和模型。宿主不支持时保持已有图表
 
 ## 数值展示与堆叠
 

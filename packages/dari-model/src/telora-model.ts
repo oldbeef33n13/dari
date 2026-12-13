@@ -2,6 +2,7 @@ import {readRelationPaths} from './relation-paths.ts';
 import type {UnionBranch,GroupingDimension} from "../../dari-core/src/model.ts";
 import {readAbstractDatasetUnions} from './abstract-dataset-unions.ts';
 import {readBuildInformation} from './service-metadata.ts';
+import {readDisplayLabels,readPresentationCatalog} from './display-labels.ts';
 import {readVirtualSubDatasets} from './virtual-subdatasets.ts';
 import {modelErrorText,ModelCheckFailure,type InputOrigin} from '@local/dari-core';
 import {sharedTypes,show} from '@local/dari-core';
@@ -20,10 +21,15 @@ type WireDataset={id:string;symbol:string;row_type?:string|null;identity_keys?:s
 type Fragment={sql:string;bindings?:any[]|null};
 type Statement=Fragment&{prefix?:Fragment[]|null};
 type WireTemplate=Statement&{pivot_column_bound?:number|null;pivot_rank?:Statement|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;container:'table'|'option';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(ResultColumn&{logical:string})[];max_rows:number|null;key_columns?:string[]|null};
-export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
+export async function openModel(artifact:string,dialect:ModelDialect='Sqlite',loadPresentation=true){
     accessSync(artifact);
     const artifactBytes=readFileSync(artifact);
     const metadata=readBuildInformation(artifactBytes);
+    const digest=createHash('sha256').update(artifactBytes);
+    const catalog=loadPresentation?readPresentationCatalog(artifact,digest.copy().digest('hex')):undefined;
+    const labels=metadata && Object.hasOwn(metadata,'ontology.display_labels')
+        ? {declarations:metadata['ontology.display_labels'],knowledge:metadata['ontology.knowledge'],catalog}
+        : catalog?{labels:catalog}:undefined;
     const virtualSubDatasets=metadata?.["ontology.virtual_subdatasets"];
     const abstractDatasetUnions=metadata?.["ontology.abstract_dataset_unions"];
     const buffer=new SharedArrayBuffer(8+8*1024*1024),state=new Int32Array(buffer,0,2),bytes=new Uint8Array(buffer,8);
@@ -38,17 +44,18 @@ export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
         stats.requests++;
         if(response.error){if(Array.isArray(response.error))throw new ModelCheckFailure(response.error);throw Error(modelErrorText(response.error));}return response.value;
     }
-    return buildModelBridge(request, createHash('sha256').update(artifactBytes).update(dialect).digest('hex'), dialect, stats, async ()=>{
+    return buildModelBridge(request, digest.update(dialect).digest('hex'), dialect, stats, async ()=>{
         if(!closed){closed=true;worker.postMessage({close:true});}
         await exited;
-    }, virtualSubDatasets, abstractDatasetUnions,metadata?.["ontology.relation_paths"]);
+    }, virtualSubDatasets, abstractDatasetUnions,metadata?.["ontology.relation_paths"],labels);
 }
 
 type RequestModel = (method:string,input:unknown,origins?:InputOrigin[],digest?:string)=>any;
 export type ModelProofs = ReturnType<Awaited<ReturnType<typeof buildModelBridge>>['proofs']>;
 
 async function buildModelBridge(request:RequestModel,implementationId:string,dialect:ModelDialect,
-    stats={requests:0,checkMs:[] as number[],contractMs:0},close=async()=>{},virtualSubDatasets?:unknown,abstractDatasetUnions?:unknown,relationPaths?:unknown){
+    stats={requests:0,checkMs:[] as number[],contractMs:0},close=async()=>{},virtualSubDatasets?:unknown,abstractDatasetUnions?:unknown,relationPaths?:unknown,
+    labelSource?:Parameters<typeof readDisplayLabels>[0]){
     const expansions=new Map<string,UnionBranch[]>();
     let templates:Map<string,WireTemplate>|undefined;
     function scalar(name:string):Type{return sharedTypes[name]??{kind:'scalar',name};}
@@ -124,8 +131,10 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         });
     }
     const datasetIds=new Set(Object.values(datasets).map(dataset=>dataset.id));
+    const displayLabels=await readDisplayLabels(labelSource,datasets).catch(async error=>{await close();throw error;});
     const relations=contract.relations.map(r=>({...r,kind:'relation' as const}));
     const model:ModelCheckPort={
+        ...(displayLabels && {displayLabels}),
         ...(abstractDatasetUnions===undefined?{}:{abstractDatasetUnions:readAbstractDatasetUnions(abstractDatasetUnions,id=>datasetIds.has(id))}),
         ...(virtualSubDatasets===undefined?{}:{virtualSubDatasets:readVirtualSubDatasets(virtualSubDatasets,id=>datasetIds.has(id))}),
         expandUnion(input){
@@ -229,7 +238,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             return {sql,rankSql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined};
     }
     return {model,bind,stats,contract,codecs,codecModuleSource:contract.codec_module,
-        proofs(){return {contract,implementationId,dialect,virtualSubDatasets,abstractDatasetUnions,relationPaths,expansions:[...expansions],templates:[...(templates??[])]};},
+        proofs(){return {contract,implementationId,dialect,virtualSubDatasets,abstractDatasetUnions,relationPaths,...(displayLabels && {displayLabels}),expansions:[...expansions],templates:[...(templates??[])]};},
         startProofs(){expansions.clear();templates=new Map();},
         resetProofs(){templates=undefined;},
         checkWire(intentJson:string):WireTemplate{return request('ontology/model',{method:'transform',input:{intent:JSON.parse(intentJson),dialect}});},
@@ -249,5 +258,6 @@ export function replayModel(proofs:ModelProofs){
         const template=digest===undefined?undefined:templates.get(digest);
         if(!template)throw Error('Missing checked model template for this intent');
         return template;
-    },proofs.implementationId,proofs.dialect,undefined,undefined,proofs.virtualSubDatasets,proofs.abstractDatasetUnions,proofs.relationPaths);
+    },proofs.implementationId,proofs.dialect,undefined,undefined,proofs.virtualSubDatasets,proofs.abstractDatasetUnions,proofs.relationPaths,
+        proofs.displayLabels===undefined?undefined:{labels:proofs.displayLabels});
 }

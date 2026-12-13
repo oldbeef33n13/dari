@@ -85,7 +85,17 @@ export type UnionTest={op:string;field:string;choices:string[];lhs:number;rhs:nu
 export type UnionRequest={id:string;datasets:string[];tests:UnionTest[];roots:number[];edges:{symbol:string;retain_absent:boolean}[]};
 export type UnionBranch={dataset:string;empty:boolean;retain:boolean;decisions:{index:number;literal:boolean|null}[];
     edges:({dataset:string;relation?:string;absent?:boolean;reversed?:boolean}|null)[]};
+/** Localized display defaults refer to public symbols, never query output aliases. */
+export type ModelDisplayLabel = {
+    dataset:string; member:string; zh:string; en:string;
+    values?:readonly {value:string;zh:string;en:string}[];
+    format?:{
+        multiplier?:number; suffix?:string; decimals?:number; truncate?:boolean;
+        timeEncoding?:'EpochMillis'|'Rfc3339Text'; zeroIsNull?:boolean; timeZone?:string;
+    };
+};
 export type ModelCheckPort = {
+    displayLabels?:readonly ModelDisplayLabel[];
     expandUnion?:(request:UnionRequest)=>UnionBranch[];
     contractId:string;
     implementationId:string;

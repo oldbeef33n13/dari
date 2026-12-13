@@ -120,6 +120,18 @@ try{
  assert.match(sparse.dataDocument,/hour,d0,d1\n0,0,\n1,,2/);
  assert.match(sparse.artifacts['overview.html'],/<td>0<\/td><td><\/td>/);
  assert.equal(calls,2);
+ const both=check(source.replace('UseReport(ref=overview),LineChart','UseReport(ref=overview),Table(data=hourly),LineChart'),model,{host:dariHost});
+ const tables:import('../packages/dari-core/src/index.ts').TableSource[]=[];
+ const capture=()=>resolve(both,{},{model,onTable:t=>tables.push(t)});
+ capture();
+ assert.equal(tables.length,1);
+ assert.deepEqual(tables[0].preview,{headers:['hour','d0','d1'],rows:[['0','0',''],['1','','2']]});
+ assert.equal(tables[0].serverPage,false);
+ payload=Array.from({length:48},(_,index)=>({index,cells:Array.from({length:12},(_,i)=>['d'+i,index*100+i])}));
+ assert.match(capture().answer,/共 48 条/);
+ assert.equal(tables[1].total,48);
+ assert.equal(tables[1].preview?.headers.length,13);
+ assert.equal(tables[1].preview?.rows[47][12],'4711');
  assert.throws(()=>check(source.replace('max_columns:12','max_columns:13'),model,{host:dariHost}),/at most 12 data columns/);
  assert.throws(()=>check(source.replace('max_rows:48','max_rows:111'),model,{host:dariHost}),/<= 110/);
 
