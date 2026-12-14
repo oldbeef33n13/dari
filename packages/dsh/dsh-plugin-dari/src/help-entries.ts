@@ -10,7 +10,7 @@ export const operatorGroups: ReadonlyArray<{
       ["from","`from(Dataset)` 引入远端模型数据集。"],
       ["project","`rows |> project({name: rows.name})` 选择并命名输出列。"],
       ["filter","`filter(条件)` 保留 True。条件为 Option(Bool) 时，`filter(deny_none(条件))` 排除未知行，`filter(allow_none(条件))` 保留未知行。策略作用于整个条件的结果。"],
-      ["order_by","`rows |> order_by(desc(rows.score), asc(rows.id))` 按指定优先级排序。"],
+      ["order_by","`rows |> order_by(desc(rows.score), asc(rows.id))` 按指定优先级排序。排名取前 N 时，按身份键追加稳定的并列次序。"],
       ["asc","`asc(字段)` 在排序中指定升序。"],
       ["desc","`desc(字段)` 在排序中指定降序。"],
       ["nth","`rows |> order_by(...) |> nth(2)` 返回排序后的第 2 行。位置从 1 开始，并列时用稳定次键。结果至多一行，接 `into_opt()` 可处理不足两行的情况。"],
@@ -38,17 +38,17 @@ export const operatorGroups: ReadonlyArray<{
     title: "远端关系与结果", chapter: "REMOTE_RELATIONS",
     entries: [
       ["connect","`rows |> connect(Relation).as!(peer)` 沿关系引入对端。可选关系须明确空值策略。"],
-      ["exists","`filter(exists(Relation, from_node, to_node, peer_predicate))` 保留有匹配的行，`filter(!exists(...))` 保留无匹配的行。"],
+      ["exists","`filter(exists(Relation, from_node, to_node, peer_predicate))` 保留有匹配的行。对端谓词可嵌套 `exists`，内层从该对端出发。`filter(!exists(...))` 保留无匹配的行。"],
       ["semi_join","`left |> semi_join(right, left.id == right.id)` 用右侧查询结果筛选左侧行，保留左侧粒度。右侧可先用 `top_per` 选最新采样，再筛阈值。"],
       ["anti_join","`left |> anti_join(right, left.id == right.id)` 保留右侧结果中没有匹配键的左侧行。"],
       ["inner_join","`left |> inner_join(right, left.id == right.peer)` 只保留匹配行，同时取得右侧列。右侧连接键须已证明唯一，左右列名须互异。"],
       ["left_join","`left |> left_join(right, left.id == right.peer)` 保留全部左侧行。右侧连接键须已证明唯一，无匹配时右列为空。"],
       ["pair","`left |> pair(right)` 组合两个独立远端总体，按身份对齐后比较。","REMOTE_TIME"],
-      ["from_union!","`from_union!(类型, [Dataset, ...])` 按模型契约查询选定成员，可用模型发布的 `类型::ALL` 作为全量成员清单。","REMOTE_UNION"],
-      ["union_all!","`union_all!(类型, [a, b, ...])` 把各自筛选后的远端分支对齐到公共行类型，再保留重复行合并。","REMOTE_UNION"],
+      ["from_union!","`from_union!(类型, [Dataset, ...])` 按模型契约查询选定成员。`+ Trait` 从候选列表中筛选实现者，命名清单与展开后的列表等价。`+ ?Trait` 保留缺少能力的成员。","REMOTE_UNION"],
+      ["union_all!","`union_all!(类型, [a, b, ...])` 把各自筛选后的远端分支对齐到公共行类型，保留重复行。`+ Trait` 逐分支检查，`+ ?Trait` 允许能力缺失。","REMOTE_UNION"],
       ["include_empty","在支持的远端计划中保留空聚合分组，具体能力由模型检查。","REMOTE_GROUPING"],
       ["lookup_identity","`rows |> lookup_identity(rows.id, rows.domain, \"label\")` 通过完整结果键补实体名称。","REMOTE_IDENTITY"],
-      ["pivot","`pivot` 放在 `query_remote!` 的投影之后，作为末尾管道算子。\n\n```dari\nrows |> pivot({\n    index: $.hour,\n    columns: $.port,\n    values: $.rate,\n    max_rows: 24,\n    max_columns: 4,\n    rank_columns: [desc(window_measure($.rate)), asc($.port)]\n})\n```\n\n`window_measure($.rate)` 按序列在整窗复用 `rate` 的聚合定义。若投影为 `avg(采样列)`，排名按整窗原始有效采样的均值，图上各点仍是桶内均值。","FIGURES_SERIES"],
+      ["pivot","`pivot` 放在 `query_remote!` 的投影之后，作为末尾管道算子。分组时只按行轴和序列键分组，投影这两列和一个度量。LineChart 可用 max_rows: 500，图例另用 lookup!。\n\n```dari\nrows |> pivot({\n    index: $.hour,\n    columns: $.port,\n    values: $.rate,\n    max_rows: 500,\n    max_columns: 100\n})\n```\n\n全量趋势省略 `rank_columns`，`max_columns` 是容量上界，超出时报错。仅在要求排名选线时加 `rank_columns: [desc(window_measure($.rate)), asc($.port)]`，此时最多保留 max_columns 条线。`window_measure($.rate)` 按序列在整窗复用 `rate` 的聚合定义。若投影为 `avg(采样列)`，排名按整窗原始有效采样的均值，图上各点仍是桶内均值。","FIGURES_SERIES"],
       ["window_measure","在 `pivot` 的 `rank_columns` 中写 `desc(window_measure($.value))`，按整窗重算该投影的聚合。","FIGURES_SERIES"],
       ["first_last_decline","在 `pivot` 的 `rank_columns` 中写 `desc(first_last_decline($.value))`，按首个有效值减末个有效值的正降幅排名。","FIGURES_SERIES"],
     ],
@@ -56,7 +56,7 @@ export const operatorGroups: ReadonlyArray<{
   {
     title: "空值与标量", chapter: "NULL_BOUNDS",
     entries: [
-      ["into_opt","将已证明至多一行的表转为 `Option(Schema)`。按业务排序取首行用 `order_by(...) |> top(1) |> into_opt()`，整表聚合可直接接 `into_opt()`。远端用法无需启用本地查询。"],
+      ["into_opt","将已证明至多一行的表转为 `Option(Schema)`。按业务排序取首行用 `order_by(...) |> top(1) |> into_opt()`，整表聚合可直接接 `into_opt()`。查询块内外均可写 `rows |> into_opt()`，不会截断多行结果。"],
       ["map_opt","`map_opt(optional_row, $.field)` 从可选单行取可选字段。"],
       ["deny_none","`filter(deny_none(expr))` 排除结果未知的行。用于 connect 时排除未匹配行，用于分组键时在聚合前排空，用于投影时排除空值行并输出非空列。"],
       ["allow_none","`filter(allow_none(expr))` 保留结果为 True 或未知的行。用于 connect 时保留未匹配行，用于分组键时保留空组，用于投影时保留空值。"],
@@ -71,7 +71,7 @@ export const operatorGroups: ReadonlyArray<{
       ["round","`round(value, precision)` 按静态小数位数舍入。"],
       ["concat","`concat(a, b)` 拼接文本。"],
       ["case_when","`case_when(condition, then_value, else_value)` 在两个相容结果之间选择。"],
-      ["ratio","`ratio(a, b)` 计算比值，分母为零时为空。"],
+      ["ratio","`ratio(a, b)` 计算比值，分母为零时为空。若只换算表格显示单位，见 `figures::Table` 的 `spec.scales`。"],
       ["growth_rate","`growth_rate(after, before)` 计算增长率，基线非正时为空。"],
       ["difference","`difference(after, before)` 对相容数值求差。"],
     ],
@@ -114,7 +114,7 @@ export const operatorGroups: ReadonlyArray<{
 ];
 
 export const figureEntries = {
-  "LineChart": "`LineChart(data = rows, spec = {x: $.hour, series: $.port, value: $.rate})` 用 `series` 列区分长表序列。输入为 `pivot` 结果时，可以由结果推导轴。",
+  "LineChart": "`LineChart(data = rows, spec = {x: $.hour, series: $.port, value: $.rate})` 用 `series` 列区分长表序列。输入为 `pivot` 结果时，可以由结果推导轴，最多 500 个时间点。",
   "AreaChart": "`AreaChart(data = rows, spec = {x: $.time, value: $.amount})` 绘制时序或连续变化的填充面积图。",
   "BarChart": "`BarChart(data = rows, spec = {category: $.name, value: $.amount})` 比较单个指标的类别值。",
   "GroupedBarChart": "长表输入。`category` 选类别，`series` 选分组，`value` 选指标，按分组并列展示。",
@@ -129,5 +129,5 @@ export const figureEntries = {
   "Sankey": "`x` 选择起点，`series` 选择终点，`value` 可选择权重。",
   "NetworkGraph": "`x` 选择起点，`series` 选择终点。用 `nodes` 提供至少含 `id` 和 `depth` 的节点表。",
   "Gauge": "`x` 选择名称，`value` 选择 0 到 100 的百分数。",
-  "Table": "`Table(data = rows, spec = {columns: [$.name, $.value]})` 展示字段，`labels` 可设置列名。也可展示 `pivot` 结果。",
+  "Table": "`Table(data = rows, spec = {columns: [$.name, $.value]})` 展示字段，`labels` 可设置列名。普通表格用 `scales: {rate: {factor: 0.000001, unit: \"MB/s\"}}` 将 byte/s 换算为 MB/s，排序与聚合使用原值。另支持展示 `pivot` 结果。",
 };

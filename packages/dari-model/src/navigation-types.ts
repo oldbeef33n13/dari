@@ -4,7 +4,7 @@ export type Backend={
  checker:ModelCheckPort;
  executor:ModelExecutionPort;
  options:CheckOptions;
- readOffset?:(plan:unknown,parameters:unknown[],offset:number,includeTotal?:boolean)=>RemoteResult;
+ readOffset?:(plan:unknown,parameters:unknown[],offset:number,includeTotal?:boolean,deviceKindIndex?:number)=>RemoteResult;
 };
 export type Display={locale?:'zh-CN'|'en-US';context?:unknown;clientTimeZoneStatus?:unknown};
 

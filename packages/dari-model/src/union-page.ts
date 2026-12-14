@@ -1,11 +1,14 @@
 import {MAX_RESULT_ROWS,same,type Binding,type IntentType,type Type} from '@local/dari-core';
 
-const hidden='__dari_union_device_id';
-function deviceId(t:Type|undefined){
- return t?.kind==='nominal'&&t.inner?.name==='String'&&(t.displayName??t.name)==='ic::DeviceById';
+const identityFields=[
+ {member:'device_id',hidden:'__dari_union_device_id',type:'ic::DeviceById'},
+ {member:'resource_kind',hidden:'__dari_union_resource_kind',type:'ic::ResourceKind'}
+] as const;
+function nominal(t:Type|undefined,name:string){
+ return t?.kind==='nominal'&&t.inner?.name==='String'&&(t.displayName??t.name)===name;
 }
 
-// RFC 0001 guarantees DeviceBase.device_id is global across the member datasets.
+// DeviceBase::ALL and ::MANAGED identify devices by resource_kind and device_id.
 // Keep the caller's ordering as the primary sort. A shared IP, label or enum
 // cannot identify a device. The added key must pass the model's normal checker.
 export function unionPageIntent(binding:Binding,count:number,snapshot=false):IntentType|undefined{
@@ -23,10 +26,13 @@ export function unionPageIntent(binding:Binding,count:number,snapshot=false):Int
  if(order.kind!=='order_by'||!order.terms.length||take.kind!=='take'||
     order.terms.some(t=>t.value.kind!=='output'||!Object.hasOwn(fields,t.value.name)))return;
  const names=Object.keys(fields);
- if(names.some(name=>name.toLowerCase()===hidden))return;
- const existing=names.find(name=>deviceId(fields[name]));
- const key=existing??hidden;
+ if(identityFields.some(({hidden})=>names.some(name=>name.toLowerCase()===hidden)))return;
+ const keys=identityFields.map(({member,hidden,type})=>({member,key:names.find(name=>nominal(fields[name],type))??hidden}));
  const seen=new Set<string>(),branches:IntentType[]=[];
+ const members=new Set(sources.map(b=>b.nodes[b.root]?.dataset.symbol));
+ // PON role datasets are subsets of PON_DEVICE. A union of both scopes
+ // could contain the same (resource_kind, device_id) twice.
+ if(members.has('ic::PON_DEVICE')&&(members.has('ic::PON_ONU')||members.has('ic::PON_OLT')))return;
  for(const branch of sources){
   if(branch.nodes.length!==1||branch.root!==0||branch.regroup||branch.pair||branch.branches)return;
   const data=branch.nodes[0].dataset;
@@ -39,45 +45,59 @@ export function unionPageIntent(binding:Binding,count:number,snapshot=false):Int
      project.value.kind!=='record'||branch.steps.slice(0,-2).some(step=>step.kind!=='filter'))return;
   const columns=project.value.fields;
   if(Object.keys(columns).length!==names.length||names.some(name=>columns[name]?.kind!=='output'))return;
-  if(existing){
-   const column=columns[existing];
-   if(column.kind!=='output'||column.name!=='device_id')return;
-   branches.push(branch);
-  }else{
-   branches.push({...branch,steps:[...branch.steps.slice(0,-1),{...project,value:{
-    kind:'record',fields:{...columns,[hidden]:{kind:'output',name:'device_id'}},
-   }}]});
+  const projected={...columns};
+  for(const {key,member} of keys){
+   const column=columns[key];
+   if(column&&(column.kind!=='output'||column.name!==member))return;
+   if(!column)projected[key]={kind:'output',name:member};
   }
+  branches.push({...branch,steps:[...branch.steps.slice(0,-1),{...project,value:{kind:'record',fields:projected}}]});
  }
- const terms=[...order.terms];
+ const terms=[...order.terms],key=keys[0].key;
  if(!terms.some(t=>t.value.kind==='output'&&t.value.name===key))terms.push({direction:'Asc',value:{kind:'output',name:key}});
  const tail:IntentType['steps']=snapshot?[order,take]:[{...order,terms},{...take,count}];
  return q.branches?{...q,branches,steps:tail}:{...q,steps:[...branches[0].steps,...tail]};
 }
 
-// Permit exactly the authored schema plus the proven non-null sort key.
+// Permit exactly the authored schema plus the proven non-null sort keys.
 // The caller decodes the checked result and projects it back to these fields.
 export function unionResultFields(binding:Binding,shape:Type):Record<string,Type>|undefined{
  const original=binding.result?.element;
  if(!original?.fields||shape.kind!=='schema'||!shape.fields)return;
- if(same(original,shape))return Object.values(original.fields).some(deviceId)?original.fields:undefined;
- const {[hidden]:id,...fields}=shape.fields;
- if(!deviceId(id)||Object.hasOwn(original.fields,hidden)||!same(original,{...shape,fields}))return;
- return original.fields;
+ const fields={...shape.fields};
+ for(const {hidden,type} of identityFields){
+  if(Object.hasOwn(original.fields,hidden))return;
+  if(Object.hasOwn(fields,hidden)){
+   if(!nominal(fields[hidden],type))return;
+   delete fields[hidden];
+  }else if(!Object.values(original.fields).some(t=>nominal(t,type)))return;
+ }
+ if(same(original,{...shape,fields}))return original.fields;
+}
+
+// A device ID can repeat across domains. ResourceKind has no business rank,
+// so only the SQLite page reader uses its storage value to break exact ties.
+export function unionKindIndex(shape:Type){
+ const index=Object.values(shape.fields??{}).findIndex(t=>nominal(t,'ic::ResourceKind'));
+ if(index<0)throw Error('Missing device domain');
+ return index;
 }
 
 // Releases only a server-side handle for a directly projected device name.
 // A label, IP or matching alias is never sufficient evidence of identity.
 export function deviceProjection(intent:IntentType,keys:string[]){
- const branch=intent.branches?.[0]??intent;
- const project=branch.steps.find(s=>s.kind==='project');
+ const branches=intent.branches??[intent];
+ const project=branches[0]?.steps.find(s=>s.kind==='project');
  if(project?.value.kind!=='record')return;
  const columns=project.value.fields;
- const projects=(name:string,member:string)=>{
-  const value=columns[name];
+ const projects=(name:string,member:string)=>branches.every(branch=>{
+  const projection=branch.steps.find(s=>s.kind==='project');
+  if(projection?.value.kind!=='record')return false;
+  const value=projection.value.fields[name];
   return value?.kind==='output'&&value.name===member;
- };
+ });
  const key=Object.keys(columns).find(name=>projects(name,'device_id'));
+ const kindKey=Object.keys(columns).find(name=>projects(name,'resource_kind'));
  const index=keys.findIndex(name=>projects(name,'name'));
- if(key&&index>=0)return {index,key};
+ if(key&&kindKey&&index>=0)return {index,key,kindKey};
 }

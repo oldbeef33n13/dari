@@ -11,7 +11,7 @@ export type {HostPort,FigureOutput,LineChartData,TablePreview,TablePreviewOption
 export {DiagnosticFailure,renderDiagnostics} from './diagnostics.ts';
 export type {Diagnostic} from './diagnostics.ts';
 export {parse,tokenize,Fault} from './syntax.ts';
-export {MAX_RESULT_ROWS,MAX_PRESENTATION_ROWS} from './plan.ts';
+export {MAX_RESULT_ROWS,MAX_PRESENTATION_ROWS,presentationLimit} from './plan.ts';
 export {sharedTypes} from './shared-types.ts';
 export type {Node,Token,FaultDetails} from './syntax.ts';
 export {modelErrorText} from './diagnostics.ts';

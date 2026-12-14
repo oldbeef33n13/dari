@@ -58,8 +58,8 @@ function membership(op: 'semi_join' | 'anti_join') {
     return `data rows = query_remote! {
         let a = from(ic::NETWORK_DEVICE);
         let b = from(ic::NETWORK_DEVICE);
-        let lhs = a |> filter(a.device_name ${op === 'semi_join' ? '!=' : '=='} "Alpha") |> project({id:a.device_id, label:a.device_name});
-        let rhs = b |> filter(b.device_name == "Beta") |> project({peer:b.device_id});
+        let lhs = a |> filter(a.device_name ${op === 'semi_join' ? '!=' : '=='} "Alpha") |> project({id:a.id, label:a.device_name});
+        let rhs = b |> filter(b.device_name == "Beta") |> project({peer:b.id});
         let matched = lhs |> ${op}(rhs, lhs.id == rhs.peer);
         matched |> order_by(asc(matched.id)) |> truncate(1)
     }; answer tree! {Answer [Table(data=rows)]};`;
@@ -98,7 +98,7 @@ try {
             let l=from(ic::PHYSICAL_LINK);
             let hit=a |> filter(a.device_name == "Alpha" ||
                 exists(ic::PHYSICAL_LINK_ATTACHED_DEVICE,l,a,deny_none(l.physical_link_status == ic::PhysicalLinkStatus::Fault)));
-            let r=hit |> project({id:a.device_id});
+            let r=hit |> project({id:a.id});
             r |> order_by(asc(r.id)) |> truncate(5)
         };answer tree! {Answer [Table(data=rows)]};`, /共 2 条/],
         [`data rows=query_remote! {
@@ -123,7 +123,7 @@ try {
         [source('', 'top(4)'), /\| b \| Beta \|/],
         [source('|> filter(in_subnet(a.device_ip_address_ipv4, "10.4.0.0/16") |> unwrap_or(False))'), /共 5 条，展示 4 条/],
         [membership('semi_join').replace('semi_join','inner_join')
-            .replace('project({peer:b.device_id})','group_by(b) |> project({peer:b.device_id,n:count()})'),
+            .replace('project({peer:b.id})','group_by(b) |> project({peer:b.id,n:count()})'),
             /共 2 条，展示 1 条[\s\S]*\| b \| Beta \| b \| 1 \|/],
         [membership('semi_join'), /共 2 条，展示 1 条[\s\S]*\| b \| Beta \|/],
         [membership('anti_join'), /共 1 条[\s\S]*\| a \| Alpha \|/],

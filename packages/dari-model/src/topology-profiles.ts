@@ -6,11 +6,11 @@ import type {Address,Backend,Display,NavDetail,NavLink} from './navigation-types
 // checked identity. No browser field, label or relation enters the query.
 type Entity={data:string;key:string;ctor:string;name:string;type:string;fields?:Record<string,string>};
 const entities:Record<string,Entity>={
- NetworkDevice:{data:'NETWORK_DEVICE',key:'device_id',ctor:'NetworkDeviceById',name:'device_name',type:'网络设备'},
+ NetworkDevice:{data:'NETWORK_DEVICE',key:'id',ctor:'NetworkDeviceById',name:'device_name',type:'网络设备'},
  Server:{data:'SERVER_DEVICE',key:'id',ctor:'ServerById',name:'name',type:'服务器'},
- Storage:{data:'STORAGE_DEVICE',key:'storage_device_id',ctor:'StorageById',name:'name',type:'存储设备'},
+ Storage:{data:'STORAGE_DEVICE',key:'id',ctor:'StorageById',name:'name',type:'存储设备'},
  FcSwitch:{data:'FC_SWITCH',key:'id',ctor:'FcSwitchById',name:'name',type:'FC 交换机'},
- PonElement:{data:'PON_DEVICE',key:'pon_id',ctor:'PonElementById',name:'pon_name',type:'PON 网元'},
+ PonElement:{data:'PON_DEVICE',key:'id',ctor:'PonElementById',name:'pon_name',type:'PON 网元'},
  terminal:{data:'TERMINAL_DEVICE',key:'res_id',ctor:'TerminalById',name:'name',type:'终端',
   fields:{status:'运行状态',ip:'IP 地址',ipv6:'IPv6 地址',mac:'MAC 地址',os_name:'操作系统',vendor:'厂商',model:'型号',
    serial_number:'序列号',access_if_name:'接入接口',access_resolution:'接入状态',vlan_id:'VLAN ID'}},
@@ -200,8 +200,8 @@ function endpoint(backend:Backend,id:string,side:'A'|'Z',prepare:boolean,display
    |> connect(allow_none(ic::PON_DEVICE_AT_LINK_${side}_END),p,l)
    |> connect(allow_none(ic::STORAGE_DEVICE_AT_LINK_${side}_END),d,l)
    |> connect(allow_none(ic::NETWORK_PORT_AT_LINK_${side}_END),t,l)
-   |> project({id:l.physical_link_id,net:n.device_id,netName:n.device_name,fc:f.id,fcName:f.name,
-     server:s.id,serverName:s.name,pon:p.pon_id,ponName:p.pon_name,storage:d.storage_device_id,
+   |> project({id:l.physical_link_id,net:n.id,netName:n.device_name,fc:f.id,fcName:f.name,
+     server:s.id,serverName:s.name,pon:p.id,ponName:p.pon_name,storage:d.id,
      storageName:d.name,port:t.port_id,portName:t.port_name,parent:t.ref_parent_ne});
   items |> order_by(asc(items.id)) |> top(2)`);
  if(!result||result.rows.length!==1)return [];

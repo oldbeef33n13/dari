@@ -19,9 +19,9 @@ const model:ModelPort = {
   assert.equal(step?.kind,'pivot');
   return {container:'table',element:{kind:'schema',fields},maxRows:step.options.max_rows,pivot:step.options,receipt:proofTarget(intent,id,encoded),plan:step.options};
  },
- execute(){
+ execute(plan){
   calls++;
-  return {rows:[],columns:Object.entries(fields).map(([name,t])=>({name,type:t.name,nullable:false})),max_rows:48,pivot:payload};
+  return {rows:[],columns:Object.entries(fields).map(([name,t])=>({name,type:t.name,nullable:false})),max_rows:(plan as {max_rows:number}|undefined)?.max_rows??48,pivot:payload};
  }
 };
 const source=`data hourly=query_remote! {
@@ -65,9 +65,9 @@ const nullableAxis:ModelPort={
  }
 };
 assert.throws(()=>check(source,nullableAxis,{host:dariHost}),/pivot columns column device requires a nonnullable type; got Option\(String\)/);
-assert.throws(()=>check(unbounded,model,{host:dariHost}),/requires a proven column bound/);
+assert.doesNotThrow(()=>check(unbounded,model,{host:dariHost}));
 const thirteen=source.replace('a.device == "d11"', 'a.device == "d11" || a.device == "d12"');
-assert.throws(()=>check(thirteen,model,{host:dariHost}),/column bound 13 exceeds max_columns/);
+assert.doesNotThrow(()=>check(thirteen,model,{host:dariHost}));
 const ranked=unbounded.replace('max_columns:12','max_columns:12,rank_columns:[desc(sum($.rate)),asc($.device)]');
 assert.doesNotThrow(()=>check(ranked,model,{host:dariHost}));
 assert.throws(()=>check(ranked.replace(',asc($.device)',''),model,{host:dariHost}),/Use rank_columns/);
@@ -93,7 +93,7 @@ function closedDeviceModel(size:number):ModelPort {
  };
 }
 assert.doesNotThrow(()=>check(unbounded,closedDeviceModel(12),{host:dariHost}));
-assert.throws(()=>check(unbounded,closedDeviceModel(13),{host:dariHost}),/column bound 13 exceeds max_columns/);
+assert.doesNotThrow(()=>check(unbounded,closedDeviceModel(13),{host:dariHost}));
 assert.equal(calls,0);
 const program=check(source,model,{host:dariHost});
 const db=new DatabaseSync(':memory:');
@@ -163,3 +163,13 @@ try{
  assert.throws(()=>check(dated.replace('formats:{hour:day_format}', 'columns:[$.hour]'),
   dateModel,{host:dariHost}),/Unknown Pivot Table option columns/);
 }finally{db.close();}
+
+{
+ const long=source.replace('max_rows:48','max_rows:500').replace('Table(data=hourly)','LineChart(data=hourly)');
+ payload=Array.from({length:500},(_,index)=>({index,cells:[['d0',index]]}));
+ const result=resolve(check(long,model,{host:dariHost}),{},{model});
+ assert.equal(result.values.hourly.length,500);
+}
+
+payload=Array.from({length:13},(_,index)=>({index,cells:[['d'+index,index]]}));
+assert.throws(()=>resolve(check(unbounded,model,{host:dariHost}),{},{model}),/Pivot columns exceed max_columns/);

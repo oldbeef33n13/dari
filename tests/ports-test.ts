@@ -26,9 +26,10 @@ try{
   assert.equal(includeTotal,true);
   return {...execute(plan,parameters),total:2};
  }};
- const delivered=resolve(page,{},{model:withTotal});
+ const delivered=resolve(page,{},{model:withTotal,tableStatistics:true});
  assert.match(delivered.answer,/共 2 条，展示 1 条/);
  assert.match(delivered.dataDocument,/共 2 条，展示 1 条/);
+ assert.match(delivered.dataDocument,/仅统计已展示的 1 行/);
  assert.throws(()=>check(source.replace('top(2)','truncate(2)'),checker),/exact total/);
 
  const reportSource=source.split('answer tree!')[0].replace('top(2)','truncate(1)')+

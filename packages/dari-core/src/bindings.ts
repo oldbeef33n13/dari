@@ -191,15 +191,25 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  let nextSlot=0;
  function existenceFilter(input:Relation,filter:Node,term:Node):Relation{
   let rows=input;
-  function bind(node:Node):Node{
+  function bind(node:Node,parent?:string):Node{
+   const child=(v:Node)=>bind(v,parent);
    if(node.k==='call'&&node.name==='exists'){
     const slot=String(nextSlot++);
-    rows=apply(rows,{...node,slot});
+    const args=[...node.args];
+    const endpoints=args.slice(1,3).map(v=>v.path?.[0]);
+    const anchors=endpoints.filter(name=>parent?name===parent:input.scope.has(name));
+    if(parent&&anchors.length!==1)fail(node,'Nested exists must bind the enclosing peer',{code:'nested-exists',end:node.end});
+    const peer=endpoints.find(name=>name!==anchors[0]);
+    if(args[3]&&findExists(args[3])){
+     if(!peer||anchors.length!==1)fail(node,'Expected one input and one independent peer');
+     args[3]=bind(args[3],peer);
+    }
+    rows=apply(rows,{...node,args,slot,...(parent?{parentFrom:endpoints[0]===parent}:{})});
     return {k:'exists_ref',slot,at:node.at,end:node.end};
    }
-   if(node.k==='binary')return {...node,left:bind(node.left),right:bind(node.right)};
-   if(node.k==='unary')return {...node,value:bind(node.value)};
-   if(node.k==='call')return {...node,args:node.args.map(bind)};
+   if(node.k==='binary')return {...node,left:child(node.left),right:child(node.right)};
+   if(node.k==='unary')return {...node,value:child(node.value)};
+   if(node.k==='call')return {...node,args:node.args.map(child)};
    if(findExists(node))fail(node,'Expected a Boolean filter expression');
    return node;
   }
@@ -241,20 +251,17 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     });
    }
   }
-  if(operation.name==='exists'&&operation.args[3]){
-   const nested=findExists(operation.args[3]);
-   if(nested)fail(nested,'Nested exists is not supported',{
-    code:'nested-exists',end:nested.end,
-    reason:'exists 的谓词内不能再声明另一个 exists。',
-    suggestion:'两个条件若独立引用同一个根节点，可写成filter(exists(...) && exists(...))。若内层依赖外层对端，改用关联时需保留该依赖，并核对一对多关系是否会展开根行。'
-   });
-  }
   let r={...input,steps:[...input.steps],scope:new Map(input.scope)};
   if(operation.name==='lookup_identity'){
    if(!r.projected)
     fail(operation,'lookup_identity requires a projected remote result');
    const step=rewrite(operation,r.scope);
-   return {...r,bindings:[],branches:[ast(r)],regroup:true,steps:[step],key:{}};
+   // A keyed label lookup preserves rows. Keep counted selection on the final
+   // relation so the count and its parameters use the same input as the page.
+   const counted=r.steps.at(-1)?.name==='truncate'&&r.steps.at(-2)?.name==='order_by';
+   const source=counted?{...r,steps:r.steps.slice(0,-2)}:r;
+   return {...r,bindings:[],branches:[ast(source)],regroup:true,
+    steps:counted?[step,...r.steps.slice(-2)]:[step],key:{}};
   }
   if(operation.name==='distinct'&&r.projected&&
      !r.steps.some(step=>['top','nth','truncate','take_opt'].includes(step.name))){
@@ -277,8 +284,16 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     if(!r.scope.has(name)){
      const other=useRelation(name,endpoint);
      if(other.projected||other.steps.length)fail(endpoint,'connect endpoints must be bound model nodes');
-     r.bindings.push(...other.bindings.filter((b:Node)=>!r.bindings.some((a:Node)=>a.name===b.name)));
-     r.scope.set(name,other.row);
+     if(operation.name==='connect'&&input.existsPeers?.has(name)){
+      // The predicate's witness and the subsequently joined row have independent scopes.
+      const fresh='__connected_'+r.bindings.length;
+      const binding=other.bindings.find((item:Node)=>item.name===other.row.path[0])!;
+      r.bindings.push({...binding,name:fresh});
+      r.scope.set(name,ref(fresh,endpoint.at));
+     }else{
+      r.bindings.push(...other.bindings.filter((b:Node)=>!r.bindings.some((a:Node)=>a.name===b.name)));
+      r.scope.set(name,other.row);
+     }
     }
     endpoints.set(name,endpoint);
    }
@@ -287,7 +302,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    const last=r.steps.at(-1)?.name;
    const clause=operation.name;
    const followsSelection=r.steps.some(step=>['truncate','top','nth','take_opt'].includes(step.name));
-   const projectedLeaf=!followsSelection&&!r.branches&&last==='project'&&['group_by','filter','top_per','truncate_per'].includes(clause);
+   const projectedLeaf=!followsSelection&&!r.branches&&last==='project'&&['group_by','project','filter','top_per','truncate_per'].includes(clause);
    if(projectedLeaf)r={...r,bindings:[],branches:[ast(r)],regroup:true,steps:[]};
    const projectedOperators=['order_by','top_per','truncate_per','cast_as','truncate','top','nth','take_opt','pivot','count_distinct'];
    const consumesBranches=r.branches&&['group_by','project','filter'].includes(clause);
@@ -362,7 +377,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
       code:'union-alignment',end:branch.end,
       suggestion:'在合并前为各数据集编写筛选，合并后再投影公共字段。'
      });
-    const cast={...call('cast_as',[target],branch.at),end:branch.end,unionAlignment:true};
+    const cast={...call('cast_as',[target],branch.at),end:branch.end,unionAlignment:true,branch,current:input.row};
     const plan=ast(apply(input,cast));
     return {...plan,at:branch.at,end:branch.end};
    });

@@ -1,5 +1,5 @@
 import {CHART_ROW_ID,toLabel} from './chart/shared.ts';
-import {MAX_PRESENTATION_ROWS,type ComponentContract,type TablePreview,type TablePreviewOptions} from '@local/dari-core';
+import {presentationLimit,type ComponentContract,type TablePreview,type TablePreviewOptions} from '@local/dari-core';
 import {temporal,timeSemantic,formatTime,embeddedTimeZone,validateTimeFormat,type TimeFormat} from './time-display.ts';
 import {formatValue,precision,type Type} from './display-values.ts';
 import {displayFormat,formatField,formattedNumber,numericFormat,type FieldFormat} from './field-format.ts';
@@ -192,7 +192,7 @@ function validate(name:string,raw:Record<string,unknown>,fields:Record<string,Ty
 const componentContracts:Record<string,ComponentContract>=Object.fromEntries(Object.keys(COMPONENT_KINDS).map(name=>[name,{
  description:name==='Histogram'?'直方图：对 value 原始观测值分箱，bins 可选（1..200）':name==='Table'?'展示有界表格':name+' 图表组件，配置由宿主校验',
  children:false,attributes:{
-  data:{type:'Table(Schema)',required:true,description:'输入数据表引用；已证明的行数上界不超过 110'},
+  data:{type:'Table(Schema)',required:true,description:'输入数据表引用；已证明的行数上界不超过 '+presentationLimit(name)},
   ...(name==='NetworkGraph'?{nodes:{type:'Table(Schema)',required:true,description:'节点数据表引用，需要 id 与 depth 或 x/y'}}:{}),
   spec:{type:'Schema',description:name==='Histogram'?'直方图配置：value 为观测值字段，bins 为分箱数；支持公共展示配置':'组件配置；用 $.field 选择输入表字段'}
  }
@@ -308,9 +308,8 @@ const host={
   const {option,height}=buildOption(renderRows,parsed.spec,nodes,displayLabels);
   formatChart(option,wide.fields,parsed.spec,precision(raw.precision),rule);
   const showTime=formatTimeChart(option,wide.fields,parsed.spec,wide.rows,timeFormat?{[chart.x]:timeFormat}:{});
-  // Pivot rows expand across series. The point-action adapter accepts at most
-  // one presentation page, while the figure adapter keeps the full matrix.
-  const lineChart=name==='LineChart'&&!Array.isArray(raw.series)&&renderRows.length<=MAX_PRESENTATION_ROWS
+  // A pivot can expand beyond the line input budget. Preserve its full matrix in the figure adapter.
+  const lineChart=name==='LineChart'&&!Array.isArray(raw.series)&&renderRows.length<=presentationLimit(name)
    ?projectLineChart(parsed.spec,renderRows,wide.rows,displayLabels,showTime):undefined;
   let interactiveFigure:ReturnType<typeof projectFigure>;
   if(!lineChart){

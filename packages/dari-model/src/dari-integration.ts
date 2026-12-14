@@ -53,25 +53,36 @@ export async function createIntegration(options:{model?:string;database?:string;
  // A single DeviceBase member has two projection wrappers outside the
  // ordered LIMIT. Bind OFFSET beside that limit, never outside a projection
  // or in an arbitrary nested query. Neither wrapper adds any parameters.
- function offsetReader(plan:unknown,parameters:unknown[]){
+ function offsetReader(plan:unknown,parameters:unknown[],deviceKindIndex?:number){
   const query=bridge.bind(plan,parameters);
   const terminal=/\sLIMIT (\d+)(\) AS __device_cast\) AS __cast_projection)?$/;
   const limit=terminal.exec(query.sql);
   if(dialect!=='Sqlite'||query.pivot||!limit||Number(limit[1])!==query.max_rows)
    throw Error('Unsupported page query');
-  const statement=sqlite().prepare(query.sql.replace(terminal,' LIMIT $1 OFFSET ?$2'));
+  // A DeviceBase page can tie on the device ID across domains. The trusted
+  // caller supplies the checked ResourceKind ordinal, never a SQL identifier.
+  // This is a final SQLite tie-break only. Authored enum order remains invalid.
+  let tie='';
+  if(deviceKindIndex!==undefined){
+   const kind=query.columns[deviceKindIndex];
+   if(!Number.isSafeInteger(deviceKindIndex)||deviceKindIndex<0||kind?.type!=='String'||kind.nullable||
+      limit[2]||!query.sql.includes(' UNION ALL ')||!query.sql.includes('AS __dari_limited ORDER BY ')||
+      !/ (ASC|DESC)$/.test(query.sql.slice(0,limit.index)))throw Error('Unsupported device page ordering');
+   tie=', '+(deviceKindIndex+1)+' ASC';
+  }
+  const statement=sqlite().prepare(query.sql.replace(terminal,tie+' LIMIT $1 OFFSET ?$2'));
   return (offset:number,includeTotal=false)=>{
    if(!Number.isSafeInteger(offset)||offset<0)throw Error('Unsupported page query');
    return sqlitePage(plan,parameters,includeTotal,()=>({rows:statement.all(...query.bindings,offset),columns:query.columns,max_rows:query.max_rows}));
   };
  }
- function readOffset(plan:unknown,parameters:unknown[],offset:number,includeTotal=false){
-  return offsetReader(plan,parameters)(offset,includeTotal);
+ function readOffset(plan:unknown,parameters:unknown[],offset:number,includeTotal=false,deviceKindIndex?:number){
+  return offsetReader(plan,parameters,deviceKindIndex)(offset,includeTotal);
  }
  // Reuse the bound statement only inside this read snapshot. The checked
  // LIMIT is unchanged for every batch; an error also releases the snapshot.
- function scanOffsets<T>(plan:unknown,parameters:unknown[],consume:(read:ReturnType<typeof offsetReader>)=>T){
-  return snapshot(()=>consume(offsetReader(plan,parameters)));
+ function scanOffsets<T>(plan:unknown,parameters:unknown[],consume:(read:ReturnType<typeof offsetReader>)=>T,deviceKindIndex?:number){
+  return snapshot(()=>consume(offsetReader(plan,parameters,deviceKindIndex)));
  }
  const executor:ModelExecutionPort={contractId:checker.contractId,implementationId:checker.implementationId,execute(plan,parameters,includeTotal){
   const query=bridge.bind(plan,parameters);

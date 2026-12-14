@@ -42,6 +42,8 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
       lines.push('全量成员清单 `'+c.memberList.symbol+'`');
       lines.push('全量查询 `from_union!('+c.type+', '+c.memberList.symbol+')`');
       lines.push('成员 '+c.memberList.members.map((member:string)=>'`'+member+'`').join('、'));
+      for(const scope of c.memberList.scopes??[])lines.push('指定范围 `from_union!('+c.type+', '+scope+')`');
+      if(c.memberList.traits?.length)lines.push('可组合的能力 '+c.memberList.traits.map((name:string)=>'`'+name+'`').join('、'));
       lines.push('公共关系覆盖见 `'+c.memberList.symbol+'`');
     }
   }else if(item.kind==='Type'&&c.variants?.length){
@@ -93,6 +95,14 @@ ${manual.body}`);
   for(const item of value.data.items){
     const c=item.dari;
     const heading=(item.kind==='Dataset'?c?.dataset:undefined)??item.requestedSymbol??(c?.dataset&&c?.symbol?(c.rowType??c.dataset)+'::'+c.symbol:c?.symbol??c?.typeSymbol??c?.dataset??item.id);
+    if(item.kind==='UnionTrait'){
+      sections.push([`## ${heading} · Trait`,
+        '类型约束 '+item.facts.rowTypes.map((type:string)=>'`'+type+' + '+heading+'`').join('、'),
+        '实现成员 '+(item.facts.datasetSymbols??item.facts.datasets).map((id:string)=>'`'+id+'`').join('、'),
+        '逐行投影 `count(d.'+item.facts.member+')`，无关联项时返回 0。',
+        '`+ '+heading+'` 在 `from_union!` 中筛选实现成员，在 `union_all!` 中逐分支检查。`+ ?'+heading+'` 保留缺少能力的成员，其计数为空。'].join('\n'));
+      continue;
+    }
     if(item.kind==='AbstractDatasetUnion'||item.kind==='AbstractDatasetUnionRelation'){
       const relations=(item.facts.relations??[]).flatMap((relation:{
         symbol:string;peer:string;peerSymbol?:string;description?:string;coverage:{dataset:string;symbol?:string;status:string}[]
@@ -108,6 +118,9 @@ ${manual.body}`);
         sections.push([`## ${heading}`,'',
           '从 `'+item.facts.source+'` 使用 `filter(exists('+heading+', 集合节点, 对端节点, 对端谓词))` 筛选。',
           ...(item.facts.relations[0]?.cardinality?.to?.startsWith('Many')?['每行可匹配多个对端。用存在性筛选保留当前粒度。']:['对端至多匹配一行时，可用 `connect(allow_none('+heading+'), 集合节点, 对端节点)` 保留集合行，并投影对端字段。']),
+          item.facts.defaultScope
+            ?'从对端用 `connect(deny_none('+heading+')).as!(peer)` 展开 `'+item.facts.defaultScope+'`，每个匹配产生一行。'
+            :'从对端展开匹配的集合行用 `connect(deny_none('+heading+'), 集合节点, 对端节点)`，每个匹配产生一行。',
           ...relations].join('\n'));
         continue;
       }
@@ -121,8 +134,13 @@ ${manual.body}`);
         ...(item.facts.rowType?['`'+heading+' : AbstractDatasetUnion('+item.facts.rowType+')`','']:[]),
         item.facts.all
           ?'全量查询使用 `from_union!('+item.facts.rowType+', '+item.facts.all+')`。选成员时，第二个参数使用静态列表，例如 `['+(item.facts.datasetSymbols??item.facts.datasets).slice(0,2).join(', ')+']`。'
-          :item.facts.attributes?`使用 \`from(${heading})\` 查询成员。`:'使用成员数据集构造查询。',
+          :item.facts.attributes?`使用 \`from_union!(${item.facts.rowType}, ${heading})\` 查询成员。`:'使用成员数据集构造查询。',
         ...(item.facts.description?[item.facts.description]:[]),
+        ...(item.facts.otherScopes??[]).map((scope:{id:string;description:string})=>'同类型其他范围 `'+scope.id+'` '+scope.description),
+        ...(item.facts.identityKeys?.length?['`group_by(node)` 按完整身份 `'+item.facts.identityKeys.join(' + ')+'` 归并。']:[]),
+        ...(item.facts.traits??[]).map((t:{symbol:string;member:string;datasets:string[]})=>
+          '`+ '+t.symbol+'` 支持 `count(d.'+t.member+')`，实现成员 '+t.datasets.map(id=>
+            '`'+(item.facts.datasetSymbols?.[item.facts.datasets.indexOf(id)]??id)+'`').join('、')),
         coverage.join('，'),
         ...item.facts.datasets.map((id:string,index:number)=>{
           const symbol=item.facts.datasetSymbols?.[index]??id;
@@ -206,6 +224,11 @@ ${manual.body}`);
           const absent=parentMembers.filter(member=>!memberSymbols.has(member.symbol)).map(member=>'`'+member.symbol+'`');
           details.push('- '+sharedCount+' 个同名同契约成员见父数据集 `'+parentCard.dari.dataset+'`，引用时使用当前数据集的行类型。');
           if(absent.length)details.push('- 父数据集独有成员 '+absent.join('、'));
+        }
+        if(c.directRelations?.length){
+          details.push('', '### 子集直接关系', '');
+          for(const r of c.directRelations)
+            details.push('- `'+r.symbol+'` · `'+r.from+'` ('+r.fromCardinality+') → `'+r.to+'` ('+r.toCardinality+')');
         }
         if(c.inheritedRelations?.length){
           details.push('', '### 继承的关系', '');

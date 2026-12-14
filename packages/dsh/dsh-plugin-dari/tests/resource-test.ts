@@ -24,6 +24,7 @@ try {
   [...ids,'help/remote/grouping','help/operators/pivot','help/figures/LineChart']);
  assert.equal(data.manuals[2].body,data.manuals[7].body);
  assert.equal(data.manuals[5].body,data.manuals[8].body);
+ assert.match(data.manuals[4].body,/scales:.*factor:.*unit:/);
  assert.deepEqual(data.errors.map((error:any)=>error.id),['help::LOCAL','ops::join','help/../x']);
  mkdirSync(join(root,'reports'));
  const local=join(root,'reports/a.dari');writeFileSync(local,'data a = 1; answer tree! { Answer [p [UseValue(ref=a)]] };');

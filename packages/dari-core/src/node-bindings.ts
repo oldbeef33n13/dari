@@ -1,3 +1,4 @@
+import {validateTraits} from './union-traits.ts';
 import {Fault,type Node} from './syntax.ts';
 import {findDataset,type ModelCheckPort as ModelPort,type DatasetSymbol,type RelationSymbol} from './model.ts';
 
@@ -6,6 +7,41 @@ export function relationForEndpoints(model:ModelPort, relation:RelationSymbol, f
  const inherited=model.inheritedRelations?.find(candidate=>
   candidate.inherited_from===relation.symbol&&candidate.from===from&&candidate.to===to);
  return inherited&&{...inherited,symbol:relation.symbol,wireSymbol:inherited.symbol};
+}
+
+function publicEndpoints(model:ModelPort,symbol:string,currentId?:string){
+ const defaults=[...model.abstractDatasetUnions?.values()??[]].filter(candidate=>candidate.all&&candidate.members);
+ return defaults.flatMap(candidate=>candidate.relations?.flatMap(edge=>{
+  if(edge.symbol!==symbol)return [];
+  const member=edge.members.find(item=>item.dataset===currentId&&item.relation);
+  return edge.peer===currentId||member?[{candidate,edge,member}]:[];
+ })??[]);
+}
+
+// Resolve a public edge before the concrete relation checks, including nested exists.
+export function resolvePublicEndpoints(query:Node,model:ModelPort):Node {
+ const datasets=new Map<string,string>();
+ for(const binding of query.bindings){
+  const source=binding.value.args?.[0]?.path?.[0];
+  const dataset=source&&findDataset(model,source);
+  if(dataset)datasets.set(binding.name,dataset.id);
+ }
+ const steps=query.steps.map((step:Node)=>{
+  if(!['connect','exists'].includes(step.name))return step;
+  const [arg,from,to,...args]=step.args;
+  const symbol=arg?.k==='call'&&['deny_none','allow_none'].includes(arg.name)?arg.args[0]:arg;
+  if(symbol?.k!=='ref'||symbol.path.length!==1||model.relations?.[symbol.path[0]])return step;
+  const left=datasets.get(from?.path?.[0]),right=datasets.get(to?.path?.[0]);
+  if(!left||!right)return step;
+  const matches=publicEndpoints(model,symbol.path[0],left).filter(({edge,member})=>member&&edge.peer===right);
+  if(matches.length!==1)return step;
+  const member=matches[0].member!;
+  const concrete={...symbol,path:[member.relation]};
+  const policy=arg===symbol?concrete:{...arg,args:[concrete,...arg.args.slice(1)]};
+  const parentFrom=member.reversed&&step.parentFrom!==undefined?!step.parentFrom:step.parentFrom;
+  return {...step,parentFrom,args:[policy,...(member.reversed?[to,from]:[from,to]),...args]};
+ });
+ return {...query,steps};
 }
 
 export function virtualEndpointSuggestion(model:ModelPort,relation:RelationSymbol,dataset:DatasetSymbol,endpoint?:string):string|undefined {
@@ -23,18 +59,30 @@ export function virtualEndpointSuggestion(model:ModelPort,relation:RelationSymbo
 export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
  if(block.k!=='query')return block;
  function unionSource(node:Node):Node {
-  if(node.k==='call'&&node.name==='from_union!'){
+  if(node.k==='call'&&['from_union!','union_all!'].includes(node.name)){
    const [target,selection]=node.args;
-   if(node.args.length!==2||target.k!=='ref'||target.path.length!==1)
-    throw new Fault('from_union! requires a published row type and a static Dataset list',node.at);
    const unions=[...model?.abstractDatasetUnions?.values()??[]]
     .filter(union=>union.rowType===target.path[0]&&union.members);
-   const union=unions.find(union=>union.all)??(unions.length===1?unions[0]:undefined);
-   if(!union)throw new Fault('No Dataset member contract for '+target.path[0],target.at,{end:target.end});
-   const all=selection.k==='ref'&&selection.path.length===1&&selection.path[0]===union.all;
-   if(!all&&(selection.k!=='array'||!selection.items.length))
-    throw new Fault('Use a nonempty static Dataset list'+(union.all?' or '+union.all:''),selection.at,{end:selection.end});
-   return {...node,name:'from',unionSource:true,args:[{...target,path:[union.id]},...(all?[]:selection.items)]};
+   if(node.name==='union_all!'){
+    validateTraits(target,unions);
+    return node;
+   }
+   const primary=unions.find(union=>union.all)??unions[0];
+   if(!primary){
+    const collection=[...model?.abstractDatasetUnions?.values()??[]].find(u=>(u.all??u.id)===target.path[0]);
+    const message=collection?.rowType?'from_union! expects row type '+collection.rowType+' as its first argument; '+target.path[0]+' selects members':
+     'No Dataset member contract for '+target.path[0];
+    throw new Fault(message,target.at,{end:target.end});
+   }
+   validateTraits(target,unions);
+   const named=selection.k==='ref'&&selection.path.length===1
+    ?unions.find(u=>(u.all??u.id)===selection.path[0]):undefined;
+   if(named)return {...node,name:'from',unionSource:true,args:[{...target,path:[named.id],scope:selection}]};
+   if(selection.k!=='array'||!selection.items.length)
+    throw new Fault('Use a nonempty static Dataset list or '+unions.map(u=>u.all??u.id).join(', '),selection.at,{end:selection.end});
+   const ids=selection.items.map((item:Node)=>item.k==='ref'&&model?findDataset(model,item.path[0])?.id:undefined);
+   const scope=unions.find(u=>ids.every((id:string|undefined)=>id&&u.datasets.includes(id)))??primary;
+   return {...node,name:'from',unionSource:true,args:[{...target,path:[scope.id],scope:selection},...selection.items]};
   }
   return Object.fromEntries(Object.entries(node).map(([key,value])=>[key,
    Array.isArray(value)?value.map(item=>item&&typeof item==='object'&&'k'in item?unionSource(item):item):
@@ -89,7 +137,7 @@ export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
     if(binding)currents.set(binding.name,current);continue;
    }
    if(step.args.length!==1)fail(step,'Use connect(Relation).as!(peer), or connect(Relation, from_node, to_node) with declared endpoints');
-   const policy=step.args[0];
+   let policy=step.args[0];
    const symbol=policy.k==='call'&&['allow_none','deny_none'].includes(policy.name)?policy.args[0]:policy;
    if(!symbol)fail(policy,'Missing Relation symbol');
    const union=model?.abstractDatasetUnions?.get(datasets.get(current)?.id??'');
@@ -103,7 +151,29 @@ export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
     current=peer;
     continue;
    }
-   const relation=symbol.k==='ref'&&symbol.path.length===1?model?.relations?.[symbol.path[0]]:undefined;
+   let relation=symbol.k==='ref'&&symbol.path.length===1?model?.relations?.[symbol.path[0]]:undefined;
+   if(!relation&&model&&symbol.k==='ref'&&symbol.path.length===1){
+    const currentId=datasets.get(current)?.id;
+    const matches=publicEndpoints(model,symbol.path[0],currentId);
+    if(matches.length>1)fail(symbol,'Ambiguous relation endpoint; declare both nodes explicitly');
+    if(matches.length){
+     const {candidate,edge,member}=matches[0];
+     if(edge.peer===currentId){
+      if(member)fail(symbol,'Ambiguous relation direction; declare both nodes explicitly');
+      const peer=binding?.name??'__node_'+next++;
+      const source={k:'call',name:'from',unionSource:true,args:[ref(candidate.id,step.at)],at:step.at};
+      add(peer,dataset(source),step.at,binding,source);
+      result.push({...step,args:[policy,ref(peer,step.at),ref(current,step.at)]});
+      current=peer;
+      continue;
+     }
+     if(member?.relation){
+      relation=model.relations?.[member.relation];
+      const concrete={...symbol,path:[member.relation]};
+      policy=policy===symbol?concrete:{...policy,args:[concrete,...policy.args.slice(1)]};
+     }
+    }
+   }
    if(!relation)fail(step,'connect requires a published Relation symbol');
    const source=datasets.get(current);
    if(!source)fail(step,'connect requires a current model node before projection');

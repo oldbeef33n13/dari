@@ -45,6 +45,7 @@ export * from './knowledge.ts';
 export * from './concept-knowledge.ts';
 export * from './point-knowledge.ts';
 export * from './point-navigation.ts';
+export * from './dataset-routes.ts';
 export * from './owned-knowledge.ts';
 export * from './published-knowledge.ts';
 export * from './programmed-knowledge.ts';

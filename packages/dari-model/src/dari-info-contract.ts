@@ -1,3 +1,4 @@
+import {unionTraits} from './abstract-dataset-unions.ts';
 import {semanticId} from './semantic-id.ts';
 import {sharedTypes,show,type Type} from '@local/dari-core';
 import type {MemberSymbol,ModelCheckPort} from '@local/dari-core';
@@ -30,7 +31,8 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
    const relation=model.relations?.[point.symbol];
    const type=model.types?.[point.symbol];
    const cast=model.castTargets?.get(point.symbol);
-   const union=[...model.abstractDatasetUnions?.values()??[]].find(item=>item.rowType===point.symbol&&item.all);
+   const scopes=[...model.abstractDatasetUnions?.values()??[]].filter(item=>item.rowType===point.symbol);
+   const union=scopes.find(item=>item.all);
    const member=dataset&&point.member?dataset.members[point.member]:undefined;
    const owner=dataset?'datasets/'+encode(dataset.id):undefined;
    const variantAt=point.symbol.lastIndexOf('::');
@@ -45,7 +47,7 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
     :owner??(relation?'relations/'+encode(relation.id):type?typeId(type.name):
       enumId&&enumType?.codec?.variants?.includes(variant)?enumId+'/values/'+encode(variant):
       memberOwner&&qualifiedMember?'datasets/'+encode(memberOwner.id)+'/'+(qualifiedMember.kind==='measure'?'measures':'dimensions')+'/'+encode(qualifiedMember.id):undefined);
-   const memberList=union?{symbol:union.all,source:union.id,members:union.datasets.map(id=>datasets.find(d=>d.id===id)?.symbol??id)}:undefined;
+   const memberList=union?{symbol:union.all,source:union.id,traits:unionTraits(union).map(t=>t.symbol),scopes:scopes.filter(item=>!item.all).map(item=>item.id),members:union.datasets.map(id=>datasets.find(d=>d.id===id)?.symbol??id)}:undefined;
    return [point.id,{...(knowledgeId?{knowledgeId}:{}),...(!point.member&&cast?{typeContract:{type:point.symbol,cast,...(memberList?{memberList}:{})}}:!point.member&&type?{typeContract:typeContract(type,true)}:{})}];
   }
   const dataset=datasets.find(d=>d.id===point.dataset);
@@ -64,6 +66,9 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
    else if(point.kind==='Field'&&point.members)value={...source,members:Object.values(dataset.members).filter(m=>point.members!.some(p=>p.kind===m.kind&&p.id===m.id)).map(memberContract)};
    else if(point.kind==='Dataset'){
     const datasetSymbol=(id:string)=>datasets.find(d=>d.id===id)?.symbol??id;
+    const directRelations=model.virtualSubDatasets?.has(dataset.id)
+     ?relations.filter(r=>!r.inherited_from&&(r.from===dataset.id||r.to===dataset.id))
+        .map(r=>({symbol:r.symbol,from:datasetSymbol(r.from),to:datasetSymbol(r.to),fromCardinality:r.fromCardinality,toCardinality:r.toCardinality})):undefined;
     const inheritedRelations=model.virtualSubDatasets?.has(dataset.id)
      ?model.inheritedRelations?.flatMap(r=>r.inherited_from&&(r.from===dataset.id||r.to===dataset.id)
        ?[{symbol:r.inherited_from,from:datasetSymbol(r.from),to:datasetSymbol(r.to)}]:[]) : undefined;
@@ -73,6 +78,7 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
      ...(dataset.dimensions?{dimensions:dataset.dimensions}:{}),
      castTargets,members:Object.values(dataset.members).map(memberContract),
      relations:relations.filter(r=>r.from===dataset.id||r.to===dataset.id),
+     ...(directRelations?.length?{directRelations}:{}),
      ...(inheritedRelations?.length?{inheritedRelations}:{})};
    }
   }else if(point.datasets)value={datasets:point.datasets.flatMap(id=>datasets.filter(d=>d.id===id).map(d=>({id:d.id,symbol:d.symbol})))};

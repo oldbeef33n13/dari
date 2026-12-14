@@ -90,14 +90,14 @@ assert.equal(deniedPartition.at,joinedPartition.indexOf('truncate_per'));
 const nullableKeyModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
  ...dataset,members:{...dataset.members,tenant_id:{
   ...tenant,type:{kind:'option' as const,inner:tenant.type},
-  capabilities:{projectable:true,groupable:true,filters:[],orderable:true}
+  capabilities:{projectable:false,groupable:true,filters:[],orderable:true}
  }}
 }}};
 const nullableGroup='data result=query_remote! {let a=from(demo::DeviceKpi);let g=a |> filter(is_some(a.tenant_id)) |> group_by({owner:a.tenant_id});g |> project({owner:g.owner,n:count()})};answer tree! {Answer []};';
 const [nullableFinding]=analyze(nullableGroup,nullableKeyModel).diagnostics;
 assert.equal(nullableFinding.code,'model-filter-operation');
 assert.equal(nullableGroup.slice(nullableFinding.at,nullableFinding.end),'is_some(a.tenant_id)');
-assert.match(nullableFinding.suggestion!,/owner: deny_none\(a\.tenant_id\)/);
+assert.equal(nullableFinding.suggestion,undefined);
 for(const unrelated of [
  nullableGroup.replace('is_some','is_none'),
  nullableGroup.replace('owner:a.tenant_id','owner:a.device_id'),
@@ -180,7 +180,7 @@ const unrelated=scopeFinding(
  'a |> filter(exists(demo::Peer, a, b, c.name == "B")) |> project({name:a.name})',
  'relation-scope','c.name');
 assert.equal(unrelated.suggestion,undefined);
-const nested='exists(demo::Peer, b, c, c.name == "C")';
+const nested='exists(demo::Peer, a, c, c.name == "C")';
 scopeFinding(
  `a |> filter(exists(demo::Peer, a, b, b.name == "B" && ${nested})) |> project({name:a.name})`,
  'nested-exists',nested);

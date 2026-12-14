@@ -1,6 +1,7 @@
 import {check,present,resolve,type SqlRow,type TablePreview} from '@local/dari-core';
 import {alarmProfile,alarmScope,inventoryProfile,resourceKinds,type RelatedIdentity} from './device-profile.ts';
 import {formatTime} from './time-display.ts';
+import {unionKindIndex} from './union-page.ts';
 import type {Address,Backend,Display,NavDetail,NavLink} from './navigation-types.ts';
 
 const listTitles=new Map([
@@ -53,14 +54,16 @@ function record(backend:Backend,a:Address,prepare:boolean,display:Display):NavDe
 // Use the same checked and rendered rows as a normal table, including enum,
 // percentage and time-zone formatting. One extra row proves a continuation.
 // OFFSET may be applied only to this server-created plan, after its filters.
-function read(backend:Backend,body:string,columns:string[],prepare:boolean,display:Display,offset=0){
+function read(backend:Backend,body:string,columns:string[],prepare:boolean,display:Display,offset=0,devices=false){
  const source=`data lookup=query_remote! { ${body} };
   answer tree! { Answer [ Table(data=lookup,spec={columns:[${columns.map(k=>'$.'+k).join(',')}]}) ] };`;
  const program=check(source,backend.checker,backend.options);
  if(prepare)return;
  const {executor,readOffset}=backend;
  if(offset&&!readOffset)throw Error('Profile pagination unavailable');
- const model=offset?{...executor,execute:(plan:unknown,params:unknown[])=>readOffset!(plan,params,offset)}:executor;
+ const order=devices?unionKindIndex(program.bindings.get('lookup')!.result!.element):undefined;
+ const model=readOffset&&(offset||devices)?
+  {...executor,execute:(plan:unknown,params:unknown[])=>readOffset(plan,params,offset,false,order)}:executor;
  let preview:TablePreview|undefined;
  const {locale,context,clientTimeZoneStatus}=display;
  const rows=resolve(program,{},{locale,context,clientTimeZoneStatus,model,contextContractId:backend.options.contextContractId,
@@ -154,7 +157,7 @@ function pageLinks(a:Address,count:number,size:number):NavLink[]{
 
 function list(backend:Backend,a:Address,prepare:boolean,display:Display):NavDetail|undefined{
  const {source,columns,target}=listing(a);
- const result=read(backend,source,columns,prepare,display,a.offset);
+ const result=read(backend,source,columns,prepare,display,a.offset,target==='device');
  if(!result)return;
  const {rows,shown,tag}=result,offset=a.offset??0;
  if(offset&&!rows.length)throw Error('No related page');
@@ -183,15 +186,15 @@ function list(backend:Backend,a:Address,prepare:boolean,display:Display):NavDeta
 // samples if the same tenant owns both and the source cannot disambiguate.
 const metrics={
  NetworkDevice:['NETWORK_DEVICE_KPI','NETWORK_DEVICE','NETWORK_DEVICE_KPI_BELONGS_TO_NETWORK_DEVICE',
-  'device_id','NetworkDeviceById','device_kpi_tenant_id','device_kpi_ts_raw','device_cpu_sample','device_memory_sample'],
+  'id','NetworkDeviceById','device_kpi_tenant_id','device_kpi_ts_raw','device_cpu_sample','device_memory_sample'],
  Server:['SERVER_KPI','SERVER_DEVICE','SERVER_KPI_OF_SERVER',
   'id','ServerById','tenant_id','server_kpi_ts_raw','server_cpu_sample','server_memory_sample'],
  Storage:['STORAGE_DEVICE_KPI','STORAGE_DEVICE','STORAGE_DEVICE_HAS_KPI',
-  'storage_device_id','StorageById','tenant_id','ts','cpu_usage','memory_usage'],
+  'id','StorageById','tenant_id','ts','cpu_usage','memory_usage'],
  FcSwitch:['STORAGE_DEVICE_KPI','FC_SWITCH','FC_SWITCH_HAS_STORAGE_DEVICE_KPI',
   'id','FcSwitchById','tenant_id','ts','cpu_usage','memory_usage'],
  PonElement:['PON_DEVICE_KPI','PON_DEVICE','PON_DEVICE_HAS_KPI',
-  'pon_id','PonElementById','tenant_id','ts','cpu_usage','mem_usage']
+  'id','PonElementById','tenant_id','ts','cpu_usage','mem_usage']
 } as const;
 function performance(backend:Backend,a:Address,prepare:boolean,display:Display):NavDetail|undefined{
  if(!a.kind||!Object.hasOwn(metrics,a.kind)||!valid(a.tenant))throw Error('Invalid performance scope');

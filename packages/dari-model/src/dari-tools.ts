@@ -150,7 +150,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
    if(!env.entry.settings.dataFile&&needsDataFile)throw Error('DARI requires the workspace dataFile');
    if(env.entry.settings.requireRunApproval)throw Error('DARI execution is unavailable when requireRunApproval is enabled');
    const stamp=options.drillEnabled&&!c.service&&dialect==='Sqlite'?snapshot(env.entry):undefined;
-   const request={method,source:source(env.entry.root,args.src_path),locale:c.locale,context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus,contextContractId:'dari-context/v2',enableDrill:!!stamp,enableTables:true};
+   const request={method,tableStatistics:true,source:source(env.entry.root,args.src_path),locale:c.locale,context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus,contextContractId:'dari-context/v2',enableDrill:!!stamp,enableTables:true};
    const ticket=reserve(exec.agent!.session,request.source);
    if(ticket?.notice)return {text:ticket.notice};
    try{
@@ -297,20 +297,23 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
        if(!enabled||!stamp)return {};
        policies??=columnPolicies(entity,columns,keys,notices);
        const result:Record<string,unknown>={};
-       const entries=columns.flatMap(({domain,index,ids,kind})=>{
+       const entries=columns.flatMap(({domain,index,ids,kind,kinds})=>{
         const policy=policies!.get(index);
         if(!policy?.enabled)return [];
         if(policy.declared)declared.add(id+'.'+index);
         const {site,tenantInfo,alarms}=policy;
-        const flags=domain==='device'?{site,tenantInfo,alarms,kind}:{};
+        const flags=domain==='device'?{site,tenantInfo,alarms}:{};
         if(site)result.site=true;
         if(tenantInfo)result.tenantInfo=true;
         if(alarms)result.alarms=true;
         const tickets=new Map<string,string>();
-        return [{column:index,type:domain,label:'查看'+profileTitle(domain),ids:ids.map(key=>{
+        return [{column:index,type:domain,label:'查看'+profileTitle(domain),ids:ids.map((key,row)=>{
          if(!key||exportOnly)return null;
-         if(!tickets.has(key))tickets.set(key,registerProfile(id,{domain,id:key,...flags}));
-         return tickets.get(key)!;
+         const scope=kinds?kinds[row]:kind;
+         if(kinds&&!scope)return null;
+         const address=JSON.stringify([scope,key]);
+         if(!tickets.has(address))tickets.set(address,registerProfile(id,{domain,id:key,...flags,...(scope&&{kind:scope})}));
+         return tickets.get(address)!;
         })}];
        });
        if(entries.length)result.entities=entries;

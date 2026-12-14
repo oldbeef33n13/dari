@@ -60,3 +60,69 @@ assert.deepEqual(toOlt.paths.map(path=>({nodes:path.nodes,filters:path.filters})
 assert.deepEqual(routePoints(pon,{from:'datasets/olt',to:'datasets/alarm'}).paths[0].filters,[
   {endpoint:'from',predicate}
 ]);
+
+const routeGraph = graph(['start','waypoint','end','isolated'],[['start','waypoint'],['waypoint','end']]);
+routeGraph.abstractDatasetUnions = new Map([['lab::Base', {
+  id:'lab::Base', all:'lab::Base::ALL', rowType:'lab::Row', names:[], datasets:['start','end'],
+  relations:[{symbol:'lab::OWNER',peer:'waypoint',members:[]}]
+}]]);
+const requests: string[][] = [];
+const inspectRoutes = async (points: import('../packages/dari-model/src/dari-info-contract.ts').InfoPoint[]) => {
+  requests.push(points.map(point => point.id));
+  return Object.fromEntries(points.map(point => [point.id,
+    point.kind === 'DatasetSymbol'
+      ? ['lab::start','lab::waypoint','lab::end','lab::isolated'].includes(point.id)
+        ? {knowledgeId:'datasets/'+point.id.slice(5)} : {available:false}
+      : {symbol:point.relation ? 'lab::'+point.relation : 'lab::'+point.dataset}
+  ]));
+};
+const {routesByDatasetSymbol,isRouteInputError} = await import('../packages/dari-model/src/dataset-routes.ts');
+const request = {from:'lab::start',to:'lab::end',via:['lab::waypoint','lab::waypoint']};
+const published = await routesByDatasetSymbol(routeGraph,request,inspectRoutes);
+assert.equal(published.data.status,'connected');
+assert.deepEqual(requests[0],['lab::start','lab::end','lab::waypoint']);
+assert.equal(published.labels['relations/edge000'],'lab::edge000');
+assert.equal((await routesByDatasetSymbol(routeGraph,{from:request.from,to:'lab::isolated'},inspectRoutes)).data.status,'not_connected');
+// Load the same Markdown text that the plugin bundler embeds.
+const {registerHooks} = await import('node:module');
+const {readFileSync} = await import('node:fs');
+const markdown = registerHooks({
+  load(url, context, nextLoad) {
+    if (!url.endsWith('.md')) return nextLoad(url, context);
+    const text = readFileSync(new URL(url), 'utf8');
+    return {format:'module', shortCircuit:true, source:`export default ${JSON.stringify(text)}`};
+  }
+});
+const {guidedTools} = await import('../packages/dsh/dsh-plugin-dari/src/guided-tools.ts');
+markdown.deregister();
+const knowledge = {
+  ensureWorkspace: () => ({modelHash:'test'}),
+  ensureIndex: async () => ({knowledge:routeGraph}),
+} as unknown as Parameters<typeof guidedTools>[1];
+const tool = guidedTools([], knowledge, new Map(), inspectRoutes).find(t => t.name === 'dari_kg_routes')!;
+const exec = {} as Parameters<typeof tool.execute>[1];
+for (const from of ['lab::Base', 'lab::Row', 'lab::Base::ALL']) {
+  const args = {from, to:'lab::waypoint', via:['lab::Base::ALL']};
+  const result = await tool.execute(args as never, exec);
+  const receipt = JSON.stringify(tool.output.render(args as never, result as never));
+  assert.match(receipt, /lab::Base::ALL/);
+  assert.match(receipt, /lab::OWNER/);
+}
+for (const [args, parameter, code] of [
+  [{...request,from:'datasets/start'},'from','route-invalid-symbol'],
+  [{...request,to:'lab::missing'},'to','route-unknown-dataset'],
+  [{...request,via:['lab::waypoint','datasets/end']},'via[1]','route-invalid-symbol'],
+  [{...request,via:'lab::end'},'via','route-invalid-arguments'],
+] as const) {
+  await assert.rejects(routesByDatasetSymbol(routeGraph,args,inspectRoutes),error =>
+    isRouteInputError(error) && error.parameter === parameter && error.code === code);
+  const result = await tool.execute(args as never, exec);
+  const receipt = JSON.stringify(tool.output.render(args as never, result as never));
+  assert.ok(receipt.includes(code) && receipt.includes(parameter), receipt);
+}
+const inspectionError = new Error('inspection failure');
+await assert.rejects(routesByDatasetSymbol(routeGraph,request,async () => { throw inspectionError; }),
+  error => error === inspectionError);
+const failingTool = guidedTools([], knowledge, new Map(), async () => { throw inspectionError; })
+  .find(t => t.name === 'dari_kg_routes')!;
+await assert.rejects(failingTool.execute(request as never, exec), error => error === inspectionError);

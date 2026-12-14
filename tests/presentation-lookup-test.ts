@@ -19,6 +19,13 @@ assert.match(result.dataDocument, /cls,n\n同一标签,1\n同一标签,2\n其他
 assert.match(result.dataDocument, /\| 同一标签 \| 1 \|/);
 assert.throws(()=>check(source.replace('{value:"A"','{value:1'),undefined,{host:dariHost}),/lookup key type|same type/);
 
+const summarySource=`data rows=table([{n:0,hidden:99},{n:2,hidden:88},{n:0,hidden:77}]);
+answer tree! {Answer [Table(data=rows,spec={columns:[$.n],labels:{n:"子项数"}})]};`;
+const summary=resolve(check(summarySource,undefined,{host:dariHost}),{},{tableStatistics:true});
+assert.match(summary.dataDocument,/子项数　非空 3，零值 2，非零 1，最小 0，最大 2，合计 2/);
+assert.doesNotMatch(summary.dataDocument,/hidden|99/);
+assert.doesNotMatch(summary.answer,/仅统计/);
+
 const seriesSource = `
 data points = table([{hour:1,port:"a",rate:10},{hour:1,port:"b",rate:20}]);
 data picked = table([{value:"a",device:"设备甲",iface:"端口一"},{value:"b",device:"设备乙",iface:"端口一"}]);

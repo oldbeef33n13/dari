@@ -3,7 +3,7 @@ import {ENABLE_KNOWLEDGE_SEARCH} from '@local/dari-model';
 import {discoverConcepts,renderConcepts} from '@local/dari-model';
 import {renderInfo} from '@local/dari-model';
 import {renderSearch,renderRoutes} from '@local/dari-model';
-import {searchPoints,routePoints} from '@local/dari-model';
+import {searchPoints,routesByDatasetSymbol,isRouteInputError} from '@local/dari-model';
 import { readPoints } from '@local/dari-model';
 import { isRecord, type ToolDefinition, type ToolExec } from '@local/dari-model';
 import type { Knowledge } from '@local/dari-model';
@@ -62,7 +62,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       });
       const relatedDatasets=new Set<string>();
       for(const item of data.items){
-        if(item.kind==='AbstractDatasetUnion'){
+        if(item.kind==='AbstractDatasetUnion'||item.kind==='UnionTrait'){
           for(const id of item.facts.datasets)relatedDatasets.add(id);
         }
         if(item.kind==='AbstractDatasetUnion'||item.kind==='AbstractDatasetUnionRelation'){
@@ -87,7 +87,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       for(const item of data.items){
         if(Object.hasOwn(contracts,item.id))item.dari=contracts[item.id];
         const datasetSymbol=(id:string)=>(contracts[id] as {dataset?:string}|undefined)?.dataset??id;
-        if(item.kind==='AbstractDatasetUnion'){
+        if(item.kind==='AbstractDatasetUnion'||item.kind==='UnionTrait'){
           item.facts.datasetSymbols=item.facts.datasets.map(datasetSymbol);
           if(item.facts.attributes)item.facts.attributeSymbols=Object.fromEntries(
             Object.entries(item.facts.attributes).map(([name,ids])=>[name,(ids as string[]).map(datasetSymbol)]));
@@ -196,47 +196,6 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       const contracts=infoContracts&&points.size?await infoContracts([...points.values()],exec):{};
       return {ok:true,model:entry.modelHash,data,contracts,clocks};
     }
-    if(name==='routes'){
-      const {from,to,via}=args;
-      if(typeof from!=='string'||typeof to!=='string'||(via!==undefined&&(!Array.isArray(via)||via.some(id=>typeof id!=='string'))))
-        throw new Error('routes requires public Dataset symbols in from, to and optional via');
-      const ids=[...new Set([from,to,...(via??[])])];
-      const unions=new Map<string,string>();
-      for(const union of index.knowledge.abstractDatasetUnions?.values()??[]){
-        for(const symbol of [union.id,union.all,union.rowType])if(symbol)unions.set(symbol,union.id);
-      }
-      for(const id of ids){
-        if(!/^[A-Za-z_][A-Za-z_0-9]*(?:::[A-Za-z_][A-Za-z_0-9]*)+$/.test(id))
-          throw new Error('Use a public Dataset symbol from dari_kg_discover, such as ic::CURRENT_ALARM. Invalid route endpoint '+JSON.stringify(id));
-      }
-      if(!infoContracts)throw new Error('Published Dataset resolution is unavailable');
-      const concrete=ids.filter(id=>!unions.has(id));
-      const resolved=concrete.length?await infoContracts(concrete.map(id=>({id,kind:'DatasetSymbol',symbol:id})),exec) as Record<string,{knowledgeId?:string}>:{};
-      const endpoint=(id:string)=>{
-        if(unions.has(id))return unions.get(id)!;
-        const root=resolved[id]?.knowledgeId;
-        if(!root||!/^datasets\/[^/]+$/.test(root))throw new Error('Unknown published Dataset: '+id);
-        return root;
-      };
-      const data=routePoints(index.knowledge,{from:endpoint(from),to:endpoint(to),via:via?.map(endpoint)});
-      const points=new Map<string,{id:string;kind:string;dataset?:string;relation?:string}>();
-      for(const id of [data.from,data.to,...data.via,...data.paths.flatMap(path=>path.nodes)]){
-        if(id.startsWith('datasets/'))points.set(id,{id,kind:'Dataset',dataset:decodeURIComponent(id.slice('datasets/'.length))});
-      }
-      for(const path of data.paths)for(const edge of path.edges){
-        if(!edge.relation.startsWith('relations/'))continue;
-        points.set(edge.relation,{id:edge.relation,kind:'Relation',relation:decodeURIComponent(edge.relation.slice('relations/'.length))});
-      }
-      const contracts=points.size
-        ?await infoContracts([...points.values()],exec) as Record<string,{dataset?:string;symbol?:string}>
-        :{};
-      const labels=Object.fromEntries(Object.entries(contracts).flatMap(([id,contract])=>{
-        const label=contract.dataset??contract.symbol;
-        return label?[[id,label]]:[];
-      }));
-      for(const union of index.knowledge.abstractDatasetUnions?.values()??[])if(union.all)labels[union.id]=union.all;
-      return {ok:true,model:entry.modelHash,data,labels};
-    }
     return {ok:true,model:entry.modelHash,data:searchPoints(index.knowledge,args)};
   };
   const fixed: ToolDefinition[] = [
@@ -259,7 +218,21 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       description:'Find the shortest cycle-free relationship paths between Datasets or published abstract unions (Type::ALL). Copy the exact public Dataset symbols shown by dari_kg_discover or dari_kg_info, for example {from:"ic::CURRENT_ALARM",to:"ic::STORAGE_DEVICE"}. Optional via is an ordered array of public Dataset symbols. Results show the relation symbols, declared direction, cardinality and model guards. Read relevant measure constraints with dari_kg_info and validate the query with dari_check.',
       parameters:{type:'object',properties:{from:{type:'string',description:'Public source Dataset or union symbol, e.g. ic::CURRENT_ALARM'},to:{type:'string',description:'Public target Dataset or union symbol, e.g. ic::STORAGE_DEVICE'},via:{type:'array',items:{type:'string',description:'Public Dataset symbol'}}},required:['from','to'],additionalProperties:false},
       output:{schema:OBJECT_OUTPUT,render:renderRoutes},
-      async execute(raw,exec){return method('routes',check(raw,['from','to','via']),exec);},
+      async execute(raw,exec){
+        exec.signal?.throwIfAborted();
+        const entry = knowledge.ensureWorkspace(exec);
+        const index = await knowledge.ensureIndex(entry);
+        exec.signal?.throwIfAborted();
+        try {
+          const result = await routesByDatasetSymbol(index.knowledge, raw,
+            infoContracts ? points => infoContracts(points, exec) : undefined);
+          return {ok:true, model:entry.modelHash, ...result};
+        } catch (error) {
+          if (!isRouteInputError(error)) throw error;
+          const {code, parameter, message} = error;
+          return {ok:false, error:{code, parameter, message}};
+        }
+      },
     },
     {
       name: 'dari_kg_info', description: 'Read 1..64 exact model IDs from knowledge tools and technical manual IDs listed in the dari-work skill. Both kinds can be read in one call.',

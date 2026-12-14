@@ -189,6 +189,10 @@ export class LanguageServer {
     signature:word.name===union.all?'from_union!('+union.rowType+', '+union.all+')':union.rowType?union.id+': AbstractDatasetUnion('+union.rowType+')':'AbstractDatasetUnion '+union.id,
     details:union.datasets.map(id=>Object.values(model!.datasets).find(member=>member.id===id)?.symbol??id)
    });
+   for(const scope of model?.abstractDatasetUnions?.values()??[]){
+    const trait=scope.members?.flatMap(member=>member.traits??[]).find(([symbol])=>symbol===word.name);
+    if(trait)return reply({signature:scope.rowType+' + '+word.name,description:'count(d.'+trait[1]+') → Int，+ ?'+word.name+' 时为 Option(Int)'});
+   }
    const cast=model?.castTargets?.get(word.name);
    if(cast)return reply({signature:'from_union!('+word.name+', [Dataset, ...])',details:cast.dimensions.map(d=>'`'+d.name+'`：`'+d.type_name+'`')});
    if(dataset)return reply({signature:dataset.rowType?dataset.symbol+': Dataset('+dataset.rowType+')':'Dataset '+dataset.symbol,details:Object.entries(dataset.members).map(([name,m])=>'`'+name+'`：`'+formatType(m.type)+'`')});
@@ -232,6 +236,7 @@ export class LanguageServer {
   visible(doc,at).forEach(e=>add(e.name,e.kind==='type'?7:6,typeOf(doc,e.name,at)?show(typeOf(doc,e.name,at)!):e.kind));
   Object.values(model?.datasets??{}).forEach(dataset=>add(dataset.symbol,6,dataset.rowType?'Dataset('+dataset.rowType+')':'Dataset'));
   for(const union of model?.abstractDatasetUnions?.values()??[]){
+   for(const member of union.members??[])for(const [symbol,field] of member.traits??[])add(symbol,7,'count(d.'+field+')');
    if(union.all)add(union.all,6,'Dataset 成员清单');
    if(union.members)add(union.id,6,union.rowType?'AbstractDatasetUnion('+union.rowType+')':'AbstractDatasetUnion');
   }

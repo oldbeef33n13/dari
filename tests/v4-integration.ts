@@ -5,9 +5,9 @@ const draft = `data rows = query_remote! {
     let a = from(ic::NETWORK_DEVICE);
     let b = from(ic::NETWORK_DEVICE);
     let c = from(ic::NETWORK_DEVICE);
-    let first = a |> filter(a.device_name == "Alpha") |> project({id:a.device_id, label:a.device_name});
-    let second = b |> filter(b.device_name != "Beta") |> project({peer:b.device_id});
-    let third = c |> filter(c.device_name != "Gamma") |> project({other:c.device_id});
+    let first = a |> filter(a.device_name == "Alpha") |> project({id:a.id, label:a.device_name});
+    let second = b |> filter(b.device_name != "Beta") |> project({peer:b.id});
+    let third = c |> filter(c.device_name != "Gamma") |> project({other:c.id});
     let matched = first |> semi_join(second, first.id == second.peer);
     let remaining = matched |> anti_join(third, matched.id == third.other);
     remaining |> order_by(asc(remaining.id)) |> truncate(1)
@@ -61,6 +61,18 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         const count = bridge.bind({...synthetic, checked: {...checked, pivot_rank: null}}, [], true);
         assert.deepEqual(count.bindings, [...head, 44]);
 
+        if (dialect === 'Uql') {
+            const relative = `data rows=query_remote! {
+                let k=from(ic::NETWORK_DEVICE_KPI);
+                let g=k |> group_by(k);
+                let dev=g |> project({id:g.device_kpi_res_id,cpu:avg(g.device_cpu_sample)});
+                dev |> filter(deny_none(dev.cpu > avg(dev.cpu)))
+                    |> order_by(desc(dev.cpu),asc(dev.id)) |> top(4)
+            };answer tree! {Answer [Table(data=rows)]};`;
+            check(relative, bridge.model);
+            assert.throws(() => check(relative.replace('avg(dev.cpu)', 'avg(dev.cpu,dev.id)'), bridge.model),
+                /UQL does not support remote relative filters with a partition key/);
+        }
         if (dialect === 'Sqlite') {
             const union = `data rows=query_remote! {
                 let d=from_union!(ic::DeviceBase,ic::DeviceBase::ALL);

@@ -14,7 +14,7 @@ function publicItem(item) {
 
 // ── 服务 ───────────────────────────────────────────────────────────────────────
 
-function sessionHandler(state, cwd, port: CandidatePort) {
+function sessionHandler(state, cwd, port: CandidatePort, checkpoint?: () => void) {
   // 状态机：none → idle → running → pending → running → idle
   let sessionId = state.sessionId;
   let phase = state.phase ?? (sessionId ? 'running' : 'none');
@@ -22,16 +22,21 @@ function sessionHandler(state, cwd, port: CandidatePort) {
   const pendingInputs = [];
   const offered = new Map();
   let seqAtTurnStart = state.seqAtTurnStart ?? -1;
-  let lastReply = '';
-  let completed;
+  let lastReply = state.completed?.reply ?? '';
+  let completed = state.completed;
   let question = state.question ?? null;
-  let plan: PlannedQuestion[] = [];
-  let position = -1;
-  const dispatches: Dispatch[] = [];
-  let queueFinished = false;
+  let plan: PlannedQuestion[] = state.plan ?? [];
+  let position = state.position ?? -1;
+  const dispatches: Dispatch[] = state.dispatches ?? [];
+  let queueFinished = state.queueFinished ?? false;
   let advancing = false;
-  let context: Omit<PlannedQuestion, 'text'> | null = null;
-  let unconfirmedPrompt: string | undefined;
+  let context: Omit<PlannedQuestion, 'text'> | null = state.context ?? null;
+  let unconfirmedPrompt: string | undefined = state.unconfirmedPrompt;
+  // 待办绑定当前订阅，重连后从驱动恢复，不能沿用旧 clientId 的待办。
+  function snapshot() {
+    return {sessionId, cwd, phase: phase === 'pending' ? 'running' : phase, seqAtTurnStart,
+      question, plan, position, dispatches, queueFinished, context, completed, unconfirmedPrompt};
+  }
   function questionContext(entry: PlannedQuestion) {
     const {task_index, task_id, task_path, question_number, question_count} = entry;
     return {task_index, task_id, question_number, question_count, ...(task_path ? {task_path} : {})};
@@ -175,6 +180,7 @@ function sessionHandler(state, cwd, port: CandidatePort) {
     if (currentGeneration !== generation) throw Error('会话已更换');
     if (index >= 0) pendingInputs.splice(index, 1);
     offered.delete(item.kind);
+    phase = pendingInputs.length ? 'pending' : 'running';
     lastReconcile = -Infinity;
   }
 
@@ -189,7 +195,7 @@ function sessionHandler(state, cwd, port: CandidatePort) {
       });
     }
     if (completed) return [{...completed, question}];
-    if (sessionId && (phase === 'running' || phase === 'pending') && !sendingPrompt && !answering.size && performance.now() - lastReconcile >= 10_000) {
+    if (sessionId && !unconfirmedPrompt && (phase === 'running' || phase === 'pending') && !sendingPrompt && !answering.size && performance.now() - lastReconcile >= 10_000) {
       void reconcile(1000).catch(() => {});
     }
     return [];
@@ -382,7 +388,11 @@ function sessionHandler(state, cwd, port: CandidatePort) {
             phase = 'running';
             lastReply = '';
             lastReconcile = -Infinity;
-            if (requestId) unconfirmedPrompt = requestId;
+            if (requestId) {
+              unconfirmedPrompt = requestId;
+              // 投递之前落盘，回执丢失时用同一 requestId 重试。
+              checkpoint?.();
+            }
             await deliverPrompt(requestId ?? randomUUID(), text);
             unconfirmedPrompt = undefined;
             if (currentGeneration !== generation) throw Error('会话已更换');
@@ -401,7 +411,7 @@ function sessionHandler(state, cwd, port: CandidatePort) {
 
     return send(404, { error: 'not found' });
   };
-  return {handle, nextItems, created: () => Boolean(sessionId), id: () => sessionId, close() { unsubscribe(); }};
+  return {handle, nextItems, snapshot, created: () => Boolean(sessionId), id: () => sessionId, close() { unsubscribe(); }};
 }
 
 export function resolveWorkspace(cwd) {
@@ -416,7 +426,12 @@ export function sessionName(name) {
   return name;
 }
 
-export function createExamRuntime({port, defaultCwd}: {port: CandidatePort; defaultCwd?: string}) {
+type SavedSession = ReturnType<ReturnType<typeof sessionHandler>['snapshot']>;
+export type ExamState = {sessions: [string, SavedSession][]; followed: string[]};
+
+export function createExamRuntime({port, defaultCwd, initial, checkpoint}: {
+  port: CandidatePort; defaultCwd?: string; initial?: ExamState; checkpoint?: () => void;
+}) {
   let closed = false;
   const sessions = new Map<string, ReturnType<typeof sessionHandler>>();
   const followed = new Set<string>();
@@ -426,10 +441,18 @@ export function createExamRuntime({port, defaultCwd}: {port: CandidatePort; defa
     let session = sessions.get(name);
     if (!create && !session?.created()) throw Error('会话不存在：' + name);
     if (!session) {
-      session = sessionHandler(initialState ?? {}, initialState?.cwd ?? defaultCwd ?? null, port);
+      session = sessionHandler(initialState ?? {}, initialState?.cwd ?? defaultCwd ?? null, port, checkpoint);
       sessions.set(name, session);
     }
     return session;
+  }
+
+  if (initial) {
+    for (const [name, state] of initial.sessions) getSession(name, true, state);
+    for (const name of initial.followed) {
+      getSession(name);
+      followed.add(name);
+    }
   }
 
   async function dispatch(method, request, name, payload: {sessionId?: string; defer?: boolean} = {}, signal?: AbortSignal) {
@@ -478,6 +501,12 @@ export function createExamRuntime({port, defaultCwd}: {port: CandidatePort; defa
   return {
     dispatch,
     port,
+    snapshot(): ExamState {
+      return {
+        sessions: [...sessions].filter(([, session]) => session.created()).map(([name, session]) => [name, session.snapshot()]),
+        followed: [...followed],
+      };
+    },
     pending() {
       return {
         active: !closed && followed.size > 0,

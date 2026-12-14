@@ -54,7 +54,7 @@ export function createServiceHandler(integration:import('./integration.ts').Inte
      const projections=new Map<string,{name:string;view?:string;field:unknown;plan?:unknown}>();
      const tableSources:TableSource[]=[],categories:CategorySource[]=[];
      const tableBlocks:{ordinal:number;original:string;total:number;preview?:TableSource['preview'];plan?:unknown;profiles?:unknown;filters?:CategoryFilter[];entity?:Program['interactions'];keys?:string[]}[]=[];
-     const run=resolve(p,request.inputs??{},{model:snapshots?.model??integration.executor,locale:request.locale,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextContractId:request.contextContractId,
+     const run=resolve(p,request.inputs??{},{tableStatistics:request.tableStatistics===true,model:snapshots?.model??integration.executor,locale:request.locale,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextContractId:request.contextContractId,
       bindParameters,
       onCategory:projectTable?source=>categories.push(source):undefined,
       onTable:projectTable||request.enableTables===true?source=>tableSources.push(source):undefined,

@@ -18,6 +18,8 @@ query_remote! 通过 from 引入模型源，用 `from(公开Dataset符号).as!(a
 
 `exists` 返回 `Bool`，可与行条件组合，例如 `filter(a.active == True || exists(...))`。若整体为 `Option(Bool)`，须显式处理空值。每个对端只在自己的谓词内可见。可空对端谓词用 `deny_none(条件)` 将空视为不匹配，或用 `allow_none(条件)` 将空视为匹配。没有对端时，`exists` 仍为假。
 
+对端谓词可嵌套 `exists`。例如 `exists(R, a, b, deny_none(b.active == True) && exists(S, b, c, c.name == "A"))` 要求同一条 b 同时满足自身条件与关联条件。内层必须关联外层对端。
+
 直接关系的 `exists(Relation, from_node, to_node, peer_predicate, 2)` 要求对端至少有两条满足谓词的记录。第五个参数为正整数字面量，日期和状态等条件写在对端谓词中。
 
 ```dari

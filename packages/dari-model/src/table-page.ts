@@ -3,7 +3,7 @@ import {
  type Binding,type CheckOptions,type IntentType,type ModelCheckPort,type ModelExecutionPort,type QueryExprType,type RemoteResult,type TableSource
 } from '@local/dari-core';
 import {tableFormatter} from './dari-host.ts';
-import {unionPageIntent,unionResultFields} from './union-page.ts';
+import {unionKindIndex,unionPageIntent,unionResultFields} from './union-page.ts';
 import {addresses,originalFields,profileProjection,type TableProfiles} from './table-profiles.ts';
 import {tableOperations,validTableOptions,type TableOptions,type Column,type TableCell} from './table-options.ts';
 import {typedProjection} from './table-projection.ts';
@@ -30,8 +30,8 @@ export type TablePlan=Omit<TableSource,'binding'|'ordinal'|'preview'|'serverPage
 export type TableBlock=Pick<TableSource,'ordinal'|'preview'|'original'|'total'>&{plan?:TablePlan;profiles?:TableProfiles};
 type OffsetRead=(offset:number,includeTotal?:boolean)=>RemoteResult;
 type Backend={checker:ModelCheckPort;executor:ModelExecutionPort;options:CheckOptions;
- scanOffsets?:(plan:unknown,parameters:unknown[],consume:(read:OffsetRead)=>void)=>void;
- readOffset:(plan:unknown,parameters:unknown[],offset:number,includeTotal?:boolean)=>RemoteResult};
+ scanOffsets?:(plan:unknown,parameters:unknown[],consume:(read:OffsetRead)=>void,deviceKindIndex?:number)=>void;
+ readOffset:(plan:unknown,parameters:unknown[],offset:number,includeTotal?:boolean,deviceKindIndex?:number)=>RemoteResult};
 
 export function canPage(binding:Binding):boolean{return !!pageIntent(binding);}
 export function profileField(binding:Binding,keys:string[]):string|undefined{
@@ -245,14 +245,15 @@ export function tableQuery(integration:Backend,source:string,plan:TablePlan,page
    offset+=batchSize;
   }while(offset<count);
  }
- if(scan&&integration.scanOffsets)integration.scanOffsets(shape.plan,parameters,collect);
- else collect((offset,withCount)=>integration.readOffset(shape.plan,parameters,offset,withCount));
+ const tie=deviceBase&&(intent.branches?.length??0)>1?unionKindIndex(shape.element):undefined;
+ if(scan&&integration.scanOffsets)integration.scanOffsets(shape.plan,parameters,collect,tie);
+ else collect((offset,withCount)=>integration.readOffset(shape.plan,parameters,offset,withCount,tie));
  if(start&&start>=output.total)throw Error('Invalid table page');
  if(sort?.length){
   const index=known&&count-start<start+size?ordered.length-(count-start):start;
   ordered.sort(compare).slice(index,index+size).forEach(({data})=>append(data));
  }
  if(facet)output.facet=operations.candidates();
- if(profiles)Object.assign(output,addresses(profiles,selected,keys,!plan.internalProfiles));
+ if(profiles)Object.assign(output,addresses(profiles,selected,keys,!plan.internalProfiles,checker));
  return output;
 }

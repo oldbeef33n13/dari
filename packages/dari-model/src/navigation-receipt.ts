@@ -29,7 +29,11 @@ function keyText(value:any):string{
   if(value?.op==='eq'&&Object.hasOwn(value,'from')&&Object.hasOwn(value,'to'))return `${ref(value.from)} = ${ref(value.to)}`;
   return JSON.stringify(value);
 }
-export function renderRoutes(_args:unknown,value:{data:ReturnType<typeof routePoints>;labels?:Record<string,string>}):RenderBlock[]{
+export function renderRoutes(_args:unknown,value:
+  | {data:ReturnType<typeof routePoints>;labels?:Record<string,string>}
+  | {error: Pick<import('./dataset-routes.ts').RouteInputError, 'code' | 'parameter' | 'message'>}
+):RenderBlock[]{
+  if ('error' in value) return [{type:'text', text:`[${value.error.code}] ${value.error.message}`}];
   const label=(id:string)=>value.labels?.[id]??id;
   const r=value.data,lines=[`## ${label(r.from)} → ${label(r.to)}`,''];
   for(const ref of r.references??[])lines.push(...referenceLines(ref),'');

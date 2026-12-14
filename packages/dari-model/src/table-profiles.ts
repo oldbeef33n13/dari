@@ -6,16 +6,17 @@ import {
 import {deviceProjection,unionPageIntent} from './union-page.ts';
 
 import {deviceKind,entityRule} from './entity-catalog.ts';
+import {resourceKinds} from './device-profile.ts';
 
 export type EntityColumn={domain:string;index:number;kind?:string};
 type Selection={id:string}|null;
 export type TableProfiles={
- internalEntities?:(EntityColumn&{ids:(string|null)[]})[];
+ internalEntities?:(EntityColumn&{ids:(string|null)[];kinds?:(string|null)[]})[];
  // Compatibility for callers of the original internalDevices projection.
  internalProfileColumn?:number;internalDevices?:Selection[];
  internalAlarmColumn?:number;internalAlarms?:Selection[];
 };
-type Link=EntityColumn&{key:string;checkOwner?:boolean};
+type Link=EntityColumn&{key:string;kindKey?:string;checkOwner?:boolean};
 type Projection={intent:IntentType;hidden:string[];links:Link[]};
 const unwrap=(e:QueryExprType|undefined)=>e?.kind==='call'&&e.name==='deny_none'?e.args[0]:e;
 
@@ -34,7 +35,7 @@ export function profileProjection(q:IntentType,keys:string[],union=false,checker
   const index=keys.indexOf(lookup.label);
   const grouped=q.branches[0],source=grouped.branches?.[0];
   if(index>=0&&grouped.branches?.length===1&&source?.nodes[source.root]?.dataset.symbol==='ic::CURRENT_ALARM')
-   out.links.push({index,key:lookup.identity,domain:'device'});
+   out.links.push({index,key:lookup.identity,kindKey:lookup.domain,domain:'device'});
   return out;
  }
  const leaf=q.branches?.[0]??q;
@@ -136,15 +137,23 @@ export function profileProjection(q:IntentType,keys:string[],union=false,checker
    continue;
   }
   const kind=domain==='device'?deviceKind(leaf.nodes[node].dataset.symbol):undefined;
-  const existing=Object.keys(columns).find(k=>{
+  const projected=(member:string)=>Object.keys(columns).find(k=>{
    const ref=field(columns[k]);
-   return ref?.kind==='member'&&ref.node===node&&ref.member.symbol===key;
+   return ref?.kind==='member'&&ref.node===node&&ref.member.symbol===member;
   });
-  if(existing)out.links.push({index,key:existing,domain,kind});
-  else if(canAdd){
-   extra[alias]=projectKey(node,key);
-   out.links.push({index,key:alias,domain,kind});
+  const existing=projected(key);
+  if(!existing&&!canAdd)continue;
+  let kindKey:string|undefined;
+  if(domain==='device'&&key==='main_device_id'){
+   kindKey=projected('resource_kind');
+   if(!kindKey){
+    if(!canAdd||!nodes[node].dataset.members.resource_kind?.capabilities?.projectable)continue;
+    kindKey=alias+'_kind';
+    extra[kindKey]=projectKey(node,'resource_kind');
+   }
   }
+  if(!existing)extra[alias]=projectKey(node,key);
+  out.links.push({index,key:existing??alias,domain,kind,kindKey});
  }
  function append(part:IntentType,fields:Record<string,QueryExprType>):IntentType{
   if(part===leaf&&joins.length){
@@ -173,17 +182,26 @@ export function originalFields(shape:Type,original:Type,hidden:string[]){
  if(same({...shape,fields},original))return fields;
 }
 
-export function addresses({links}:Projection,rows:SqlRow[],keys:string[],legacy=false):TableProfiles{
+export function addresses({links}:Projection,rows:SqlRow[],keys:string[],legacy=false,checker?:ModelCheckPort):TableProfiles{
  if(!links.length)return {};
- const internalEntities=links.map(({domain,index,key,kind,checkOwner})=>({
-  domain,index,...(kind&&{kind}),ids:rows.map(row=>{
+ const codec=checker?.types?.['ic::ResourceKind']?.codec;
+ const internalEntities=links.map(({domain,index,key,kind,kindKey,checkOwner})=>{
+  const kinds=kindKey?rows.map(():string|null=>null):undefined;
+  const ids=rows.map((row,i)=>{
    const name=row[keys[index]],id=row[key];
    if(typeof name!=='string'||!name.trim())return null;
    if(checkOwner&&(!row[key+'_owner']||row[key+'_owner']!==row[key+'_device']))return null;
    if(domain==='alarm')return Number.isSafeInteger(id)?String(id):null;
-   return typeof id==='string'&&id.trim()&&id.length<=512?id:null;
-  })
- }));
+   if(typeof id!=='string'||!id.trim()||id.length>512)return null;
+   if(kindKey&&kinds){
+    const tag=row[kindKey]!=null?codec?.encode(row[kindKey]):undefined;
+    if(typeof tag!=='string'||!resourceKinds.has(tag))return null;
+    kinds[i]=tag;
+   }
+   return id;
+  });
+  return {domain,index,ids,...(kind&&{kind}),...(kinds&&{kinds})};
+ });
  if(!legacy)return {internalEntities};
  const out:TableProfiles={};
  for(const {domain,index,ids} of internalEntities){
@@ -200,7 +218,10 @@ export function snapshotProjection(b:Binding,keys:string[],checker?:ModelCheckPo
  const cast=unionPageIntent(b,b.result.maxRows??0,true);
  if(!cast)return profileProjection(q,keys,false,checker);
  const out=profileProjection(cast,keys,true);
- for(const link of out.links)if(!Object.hasOwn(fields,link.key))out.hidden.push(link.key);
+ for(const {key,kindKey} of out.links){
+  if(!Object.hasOwn(fields,key))out.hidden.push(key);
+  if(kindKey&&!Object.hasOwn(fields,kindKey))out.hidden.push(kindKey);
+ }
  return out;
 }
 
@@ -248,7 +269,7 @@ export function snapshotProfiles(program:Program,executor?:ModelExecutionPort){
    const keys=(source.spec.columns as string[]|undefined)??Object.keys(source.binding.result?.element.fields??{});
    const projection=snapshotProjection(source.binding,keys,checker);
    if(!projection||keys.length!==source.preview.headers.length)return;
-   const profiles=addresses(projection,rows,keys);
+   const profiles=addresses(projection,rows,keys,false,checker);
    if(profiles.internalEntities?.some(column=>column.ids.some(Boolean)))return profiles;
   }
  };

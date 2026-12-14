@@ -2,7 +2,7 @@ import {mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile} from 'node:fs
 import {isAbsolute, join, relative, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createExamRuntime, sessionName, waitForItems} from './runtime.ts';
-import {DshPort} from './dsh-port.ts';
+import {connect, DshPort} from './dsh-port.ts';
 import {NextAgentPort} from './nextagent-port.ts';
 import {runDecisions} from './decisions.ts';
 import {defaultProfile, parseProfile, type Profile} from './profile.ts';
@@ -32,28 +32,6 @@ const decision = {oneOf: [
     type: 'object', properties: {kind: {const: kind}}, required: ['kind'], additionalProperties: false,
   })),
 ]};
-
-async function connect(target, signal) {
-  const address = new URL(target);
-  if (!['http:', 'https:'].includes(address.protocol) || address.username || address.password) {
-    throw Error('请提供 DSH 的 HTTP 地址或本机端口');
-  }
-  const timeout = AbortSignal.timeout(5000);
-  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  let cookie;
-  if (address.searchParams.has('token')) {
-    const response = await fetch(address, {redirect: 'manual', signal: requestSignal});
-    const cookies = response.headers.getSetCookie();
-    if (!cookies.length) throw Error('DSH 登录链接未返回认证 Cookie');
-    cookie = cookies.map(value => value.split(';', 1)[0]).join('; ');
-    await response.body?.cancel();
-  }
-  const base = address.origin;
-  const response = await fetch(base, {redirect: 'manual', signal: requestSignal, headers: cookie ? {cookie} : {}});
-  await response.body?.cancel();
-  if (!response.ok) throw Error('DSH 连接验证失败（HTTP ' + response.status + '），需要认证时请提供登录链接');
-  return {base, cookie};
-}
 
 function connectionSchema(kind: string, key: string, extra: Record<string, object> = {}) {
   return {

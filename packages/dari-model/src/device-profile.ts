@@ -9,11 +9,11 @@ export type ProfileSelection={domain:keyof typeof domains;id:string;tenant:strin
 // Each address comes from an authenticated detail result. Storage samples can
 // belong to either a storage array or a fibre channel switch.
 const kinds={
- NETWORK_DEVICE:['device_id','NetworkDeviceById','device_name','device_manufacturer','product_name','网络设备'],
- STORAGE_DEVICE:['storage_device_id','StorageById','name','manufacturer','product_model','存储设备'],
+ NETWORK_DEVICE:['id','NetworkDeviceById','device_name','manufacturer','product_name','网络设备'],
+ STORAGE_DEVICE:['id','StorageById','name','manufacturer','product_model','存储设备'],
  FC_SWITCH:['id','FcSwitchById','name','manufacturer','product_model','光纤交换机'],
- SERVER_DEVICE:['id','ServerById','name','server_manufacturer','product_name','服务器'],
- PON_DEVICE:['pon_id','PonElementById','pon_name','manufacturer','product_name','PON 网元']
+ SERVER_DEVICE:['id','ServerById','name','manufacturer','product_name','服务器'],
+ PON_DEVICE:['id','PonElementById','pon_name','manufacturer','product_name','PON 网元']
 } as const;
 const domains={
  network:['NETWORK_DEVICE'],storage:['STORAGE_DEVICE','FC_SWITCH'],
@@ -65,27 +65,12 @@ export function inventoryProfile(backend:Integration,selection:InventorySelectio
     ${scope.kind?'|> filter(d.resource_kind == ic::ResourceKind::'+scope.kind+')':''}
     ${withSite?'|> connect(allow_none(ic::DEVICE_BELONGS_TO_SITE),d,s)':''}
     ${withTenant?'|> connect(allow_none(ic::DEVICE_BELONGS_TO_TENANT),d,t)':''}
-    |> project({id:d.device_id,name:d.name,kind:d.resource_kind,status:d.unified_status,
+    |> project({id:d.device_id,name:d.name,kind:d.resource_kind,role:d.resource_class,status:d.unified_status,
        ip:d.ip,brand:d.vendor,product:d.model${related}});
    rows |> filter(rows.id == ic::DeviceById(${JSON.stringify(id)})) |> order_by(asc(rows.id)) |> top(2)
   };
-  answer tree! { Answer [ Table(data=lookup) ] };`;
+  answer tree! { Answer [ Table(data=lookup,spec={columns:[$.name]}) ] };`;
  const p=check(source,backend.checker,backend.options);
- // Current alarms can also resolve to a passive splitter. The inventory
- // union includes OLTs and ONUs only, so check this separate typed address.
- const splitter=check(`data lookup=query_remote! {
-   let d=from(ic::PON_DEVICE);
-   ${withSite?'let s=from(ic::SITE);':''}
-   ${withTenant?'let t=from(ic::TENANT);':''}
-   let rows=d
-    |> filter(d.pon_id == ic::PonElementById(${JSON.stringify(id)}))
-    ${withSite?'|> connect(allow_none(ic::PON_DEVICE_BELONGS_TO_SITE),d,s)':''}
-    ${withTenant?'|> connect(allow_none(ic::PON_DEVICE_BELONGS_TO_TENANT),d,t)':''}
-    |> project({id:d.pon_id,name:d.pon_name,role:d.pon_class,status:d.unified_status,
-       ip:d.ip_address,brand:d.manufacturer,product:d.product_name${related}});
-   rows |> order_by(asc(rows.id)) |> top(2)
-  };
-  answer tree! { Answer [ Table(data=lookup) ] };`,backend.checker,backend.options);
  // The ontology resolves main_device_id through its tenant- and kind-scoped
  // main-device relations, excluding ambiguous serials. Do not compare MEDN,
  // a display name or any identifier supplied by the browser.
@@ -100,20 +85,19 @@ export function inventoryProfile(backend:Integration,selection:InventorySelectio
   answer tree! { Answer [ Table(data=latest,spec={columns:[$.alarm]}) ] };`,
   backend.checker,backend.options):undefined;
  if(prepare)return;
- const load=(program:typeof p)=>resolve(program,{},{model:backend.executor,contextContractId:backend.options.contextContractId}).values.lookup;
- let program=p,rows=load(p);
- if(Array.isArray(rows)&&rows.length===0&&(!scope.kind||scope.kind==='PonElement')){program=splitter;rows=load(splitter);}
+ const rows=resolve(p,{},{model:backend.executor,contextContractId:backend.options.contextContractId}).values.lookup;
  if(!Array.isArray(rows)||rows.length!==1||rows[0].id!==id)throw Error('No unique device');
- const r=rows[0],fields=program.bindings.get('lookup')!.result!.element.fields!;
+ const r=rows[0],fields=p.bindings.get('lookup')!.result!.element.fields!;
  const tag=(key:string)=>{
   const value=r[key]!=null?present(fields[key]).codec?.encode(r[key])??r[key]:undefined;
   return typeof value==='string'?value:'';
  };
- if(program===splitter&&tag('role')!=='Spl')throw Error('No unique device');
- const kindTag=program===splitter?'PonElement':tag('kind');
- const title=label(r.name)??(collect?'未命名设备':undefined),kind=program===splitter?'PON 分光器':resourceKinds.get(kindTag);
+ // ALL includes passive splitters. They have an inventory address but no KPI action.
+ const kindTag=tag('kind'),splitter=kindTag==='PonElement'&&tag('role')==='PonSplitter';
+ if(scope.kind!==undefined&&scope.kind!==kindTag)throw Error('Device identity mismatch');
+ const title=label(r.name)??(collect?'未命名设备':undefined),kind=splitter?'PON 分光器':resourceKinds.get(kindTag);
  if(!title||!kind)throw Error('Unknown device');
- collect?.({kind:kindTag,tenant:r.tid,tenantName:r.org,site:r.sid,siteName:r.site,siteTenant:r.site_tenant,splitter:program===splitter});
+ collect?.({kind:kindTag,tenant:r.tid,tenantName:r.org,site:r.sid,siteName:r.site,siteTenant:r.site_tenant,splitter});
  const showSite=site&&(!collect||!r.tid||r.tid===r.site_tenant);
  const pairs=[['类型',kind],['状态',statuses.get(tag('status'))],['IP 地址',r.ip],
   ['所属站点',showSite?r.site:undefined],['所属租户',tenantInfo?r.org:undefined],['厂商',r.brand],['型号',r.product]];
