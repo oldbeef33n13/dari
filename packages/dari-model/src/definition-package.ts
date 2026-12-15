@@ -1,13 +1,15 @@
+import {bindRequest} from './adapters/request-bindings.ts';
+import type {RequestContract,RequestExtension} from './request-contract.ts';
 import {semanticPublication,type SemanticManifest} from './snapshot-publication.ts';
 import type {Expression} from './semantic-expression.ts';
 import {fingerprint,type Intent,type Ratio} from './semantic-decision.ts';
 
 type Indicator={label:string;expression:Expression};
 export type DomainDefinition=Omit<SemanticManifest,'bindings'|'permissions'|'indicators'|'definitions'> & {
-  permissions?:string[];indicators?:Record<string,Indicator>;intents?:Record<string,Intent>;rules?:Record<string,unknown>;
+  requestContract?:RequestContract;permissions?:string[];indicators?:Record<string,Indicator>;intents?:Record<string,Intent>;rules?:Record<string,unknown>;
 };
 export type Extension={
-  domain:string;baseVersion:string;version:string;
+  domain:string;baseVersion:string;version:string;requestExtension?:RequestExtension;
   indicators?:Record<string,Indicator>;labels?:Record<string,string>;
   intents?:Record<string,Intent>;defaults?:Record<string,string>;
 };
@@ -34,13 +36,16 @@ function dictionary(o:unknown){
 export function definitionPublication(input:Inputs){
   const {domain:n,extension:x,bindings,permissions}=structuredClone({
     domain:input.domain,extension:input.extension,bindings:input.bindings,permissions:input.permissions});
-  fields(n,['permissions','id','version','catalog','tables','temporal','semantics','indicators','intents','rules']);
+  fields(n,['permissions','id','version','catalog','tables','temporal','semantics','indicators','intents','rules','requestContract']);
   name(n.id);label(n.version);
   ensure(Array.isArray(permissions)&&(n.permissions??[]).every(p=>permissions.includes(p)),'MISSING_PERMISSION');
   if(x!==undefined){
-    fields(x,['domain','baseVersion','version','indicators','labels','intents','defaults']);
+    fields(x,['domain','baseVersion','version','indicators','labels','intents','defaults','requestExtension']);
     ensure(x.domain===n.id&&x.baseVersion===n.version,'EXTENSION_MISMATCH');
     label(x.version);
+  }
+  if(n.requestContract!==undefined||x?.requestExtension!==undefined){
+    bindRequest(n.id,n.requestContract,x?.requestExtension);
   }
   for(const map of [n.catalog,n.indicators,n.intents,x?.indicators,x?.intents,x?.labels,x?.defaults]){
     if(map!==undefined)dictionary(map);

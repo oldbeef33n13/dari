@@ -23,7 +23,7 @@ export function snapshot(entry:WorkspaceEntry){
    const info=i<2?statSync(path,{bigint:true}):statSync(path,{bigint:true,throwIfNoEntry:false});
    return info?[path,String(info.dev),String(info.ino),String(info.size),String(info.mtimeNs),String(info.ctimeNs)]:null;
   });
-  return JSON.stringify([entry.root,entry.modelHash,revisions]);
+  return JSON.stringify([entry.root,entry.modelHash,revisions,entry.settings.intentRevision]);
  }catch{return;}
 }
 

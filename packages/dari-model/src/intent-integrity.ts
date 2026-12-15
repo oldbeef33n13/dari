@@ -31,4 +31,4 @@ export type IntentContract={
   verify?:(plan:Record<string,unknown>,grain:string[],columns:string[],actions:string[])=>ReturnType<typeof differences>;
   verifyRows?:(rows:unknown)=>void;
 };
-export type IntentProvider=(session:SessionLike,domain:string)=>IntentContract|undefined;
+export type IntentProvider=(session:SessionLike,domain:string,spec?:import('./request-contract.ts').RequestContract,revision?:string)=>IntentContract|undefined;

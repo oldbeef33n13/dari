@@ -34,6 +34,8 @@ export interface DataSeerDeclaration {
 
 /** 部署 profile 的默认设置与宿主集成配置（VA 配置见 src/va.ts）。 */
 export interface PluginConfig extends DataSeerDeclaration {
+  /** Deployment-only vocabulary source for the existing capability tools. */
+  intentRelease?:{store:string;domain:string};
   /** Deployment-only. Enables the isolated definition tool profile. */
   definitionAccess?:readonly {sessionId:string;domain:string;store:string;snapshot:string;
     tenant:string;permissions:string[];bindings:Record<string,string|number>;preview?:number}[];
@@ -48,6 +50,8 @@ export interface PluginConfig extends DataSeerDeclaration {
 
 /** 解析后的运行设置：domain / model 是必需非空字符串，其余都有落点。 */
 export interface Settings {
+  intentRevision?:string;
+  requestContract?:import('./request-contract.ts').RequestContract;
   businessPolicies?: unknown;
   onlinePolicy?: unknown;
   domain: string;

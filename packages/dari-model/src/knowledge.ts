@@ -1,3 +1,6 @@
+import {isAbsolute} from 'node:path';
+import {readRelease,releaseHead} from './definition-releases.ts';
+import {bindRequest} from './adapters/request-bindings.ts';
 import { readBuildInformation } from './service-metadata.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -89,6 +92,21 @@ export function createKnowledge({ ctx, log, config, skillContent }: {
     const { root, from } = workspaceRootFor(exec);
     const settings = resolveSettings(root, inherited ?? config);
     const existing = workspaces.get(root);
+    // Only the deployment profile may select a release.
+    const source=config?.intentRelease;
+    if(source!==undefined){
+      if(!source||!isAbsolute(source.store)||!source.domain)throw Error('INVALID_INTENT_RELEASE');
+      const {generation,digest}=releaseHead(source.store,source.domain);
+      settings.intentRevision=generation+'/'+digest;
+      if(existing?.settings.intentRevision===settings.intentRevision){
+        settings.requestContract=existing.settings.requestContract;
+      }else{
+        const {bundle,release}=readRelease(source.store,source.domain);
+        if(release.generation!==generation||release.digest!==digest)throw Error('STALE_RELEASE');
+        if(!bundle.domain.requestContract)throw Error('MISSING_REQUEST_CONTRACT');
+        settings.requestContract=bindRequest(bundle.domain.id,bundle.domain.requestContract,bundle.extension?.requestExtension);
+      }
+    }
     const stat = statSync(settings.model,{bigint:true});
     const modelRevision = [stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join('/');
     if (existing?.modelRevision === modelRevision && JSON.stringify(existing.settings) === JSON.stringify(settings)) return existing;

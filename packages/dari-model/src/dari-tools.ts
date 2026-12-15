@@ -151,7 +151,10 @@ export function createDariTools(options:{intentProvider?:IntentProvider;config:P
   'inject' in exec.agent&&typeof exec.agent.inject==='function'&&options.drillEnabled?.(exec);
  function requirement(exec:ToolExec){
   const session=exec.agent?.session;
-  if(session&&canPlan)return options.intentProvider?.(session,options.knowledge.ensureWorkspace(exec).settings.domain);
+  if(session&&canPlan){
+   const {domain,requestContract,intentRevision}=options.knowledge.ensureWorkspace(exec).settings;
+   return options.intentProvider?.(session,domain,requestContract,intentRevision);
+  }
  }
  async function capability(exec:ToolExec,goal?:Record<string,string|number>,required:string[]=[],additions?:unknown[]){
   const {entry}=environment(exec,false);

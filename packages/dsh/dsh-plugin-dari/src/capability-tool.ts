@@ -43,15 +43,19 @@ export function createCapabilityTool(knowledge:Knowledge, config:PluginConfig, i
     output:{schema:OBJECT_OUTPUT,render:(_args:never,value:unknown)=>[{type:'text',text:JSON.stringify(value)}]},
     async execute(args:unknown,exec:ToolExec) {
       const session=exec.agent?.session;
-      const current=()=>session&&statusRequest(session,knowledge.ensureWorkspace(exec).settings.domain);
+      const current=()=>{
+        if(!session)return;
+        const {domain,requestContract,intentRevision}=knowledge.ensureWorkspace(exec).settings;
+        return statusRequest(session,domain,requestContract,intentRevision);
+      };
       let request:ReturnType<typeof statusRequest>;
       try {request=current();}catch{return repair('UNAVAILABLE','请检查工作区和模型。');}
-      if(request?.question)return {status:'Ambiguous',code:'INTENT_DECISION',instruction:request.question};
+      if(request?.question)return {status:'Ambiguous',code:'INTENT_DECISION',contract:request.contract,instruction:request.question};
       const result=await run(args,exec,request,current);
       if(!request)return result;
       try {if(request.key!==current()?.key)return repair('STALE_INTENT','用户要求已变更，请重新规划。');}
       catch{return stale();}
-      return {...result,expectedIntent:request.expectedIntent};
+      return {...result,contract:request.contract,expectedIntent:request.expectedIntent};
     },
   };
 
