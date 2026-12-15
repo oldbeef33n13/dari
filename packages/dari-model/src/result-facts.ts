@@ -30,3 +30,33 @@ export function facts(rows:Record<string,Rows>,cells:unknown,ratios:Record<strin
     return {goal,row,field,value,point:structuredClone(point),text:goal+'['+row+'].'+field+' 为 '+detail};
   });
 }
+
+// The tool never accepts a number or a narrative as input. Every displayed
+// value, including the denominator split, belongs to one original row.
+export function verifiedTable(rows:Rows,total:number,group:string[],ratio:Ratio){
+  if(!Number.isSafeInteger(total)||total<rows.length||!ratio.unknown)throw Error('INVALID_RESULT');
+  const truncated=total>rows.length;
+  const table=rows.map((point,row)=>{
+    const {n,d,u}=verifyRatio(point,ratio);
+    const values=group.map(k=>point[k]);
+    if(!values.every(x=>typeof x==='string'||Number.isSafeInteger(x)))throw Error('INVALID_IDENTITY');
+    return [row,...values,n,d,u,d-n-u,point[ratio.value]];
+  });
+  const day=group.indexOf('day');
+  const latest=day<0||truncated?undefined:table.reduce<string|undefined>((max,row)=>{
+    const value=row[1+day];
+    if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))throw Error('INVALID_DAY');
+    return !max||value>max?value:max;
+  },undefined);
+  const selected=table.filter(r=>!latest||r[day+1]===latest);
+  const lines=selected.slice(0,10).map(r=>{
+    const [n,d,u,miss,value]=r.slice(-5);
+    const share=d===0?'分母为零，占比未知':String(n)+'/'+d+' = '+Number((100*Number(value)).toFixed(4))+'%';
+    return '[row '+r[0]+'] '+JSON.stringify(r.slice(1,1+group.length))+' '+share+
+      '，分母 '+d+' = 命中 '+n+' + 明确未命中 '+miss+' + 未知 '+u;
+  });
+  const scope=truncated?'只展示前 '+rows.length+' 行，不能判断全局末日。':latest?'最后有记录的日期 '+latest+'。':'';
+  return {total,shown:table.length,truncated,columns:['row',...group,ratio.numerator,ratio.denominator,ratio.unknown,'misses',ratio.value],
+    table,summary:total===0?'没有符合条件的分组。':scope+'未知计入分母，不计入分子。各行独立计算。'+
+      (selected.length>10?'只摘录其中前 10 行。':'')+lines.join('。')};
+}

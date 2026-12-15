@@ -1,6 +1,6 @@
 import type {SessionLike} from './host.ts';
 import type {PopulationBinding} from './evidence-binding.ts';
-import {facts} from './result-facts.ts';
+import {facts,verifiedTable} from './result-facts.ts';
 import {decisions,fingerprint,type Ratio,type Authority,type Definitions,type Decision} from './semantic-decision.ts';
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
@@ -241,7 +241,36 @@ export function createDomainRegistry(){
       result={requestKey,binding,ratios:structuredClone(provider.definitions?.ratios),receipt:structuredClone({...receipt,counts,coverage:value.coverage}),decision:ticket.decision,ref:randomUUID(),domain:ticket.domain,value,drillable:[...drillable]};
       return {ref:result.ref,domain:ticket.domain,receipt:structuredClone(result.receipt),rows:structuredClone(preview)};
     }
-    return {invoke,inspectRequest,close,confirm,review:resolver.review};
+    // A one-shot plan stays inside the host until approval. Neither its
+    // reference nor an unchecked query is supplied by the caller.
+    function prepareAnswer(session:SessionLike){
+      requireThat(!closed,'SESSION_CLOSED');
+      const request=inspectRequest(session);
+      if(!request)return {status:'Unsupported' as const,instruction:'请先 discover 并使用分步流程。'};
+      if(request.question)return {status:'NeedsDecision' as const,code:'INTENT_DECISION',question:request.question,instruction:'停止调用工具。直接向用户提出 question，等待下一条用户回复，禁止调用 decide。'};
+      const plan=invoke(request.expectedPlan,session);
+      requireThat('ref' in plan&&typeof plan.ref==='string'&&'status' in plan&&plan.status==='Planned','INVALID_PLAN');
+      const ref=plan.ref;
+      function discard(){if(pending?.ref===ref)pending=undefined}
+      try{
+        const checked=invoke({action:'check',ref},session);
+        requireThat('status' in checked&&checked.status==='Checked','INVALID_PLAN');
+      }catch(error){discard();throw error}
+      return {status:'Ready' as const,discard,finish(){
+        try{
+          requireThat(inspectRequest(session)?.key===request.key,'STALE_INTENT');
+          const output=invoke({action:'submit',ref},session);
+          requireThat('rows' in output&&output.rows&&result&&result.ref===output.ref&&result.binding,'INVALID_RESULT');
+          const {goal,receipt}=result.binding;
+          const ratio=result.ratios?.[goal];
+          requireThat(ratio,'INVALID_RESULT');
+          const table=verifiedTable(output.rows[goal].slice(0,100),result.value.rows[goal].length,receipt.group,ratio);
+          return {status:'Verified',domain:result.domain,goal,ref:result.ref,
+            plan:result.receipt.plan,contract:receipt.digest,...table};
+        }finally{discard()}
+      }};
+    }
+    return {invoke,inspectRequest,prepareAnswer,close,confirm,review:resolver.review};
   }
   return {register,connect};
 }

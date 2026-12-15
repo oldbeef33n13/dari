@@ -5,9 +5,9 @@ import type {DomainSession,PluginContext,ToolDefinition,ToolExec} from '@local/d
 export function installDomainTool(ctx:PluginContext,lookup:(session:object)=>DomainSession|undefined,refresh?:(session:object)=>Promise<void>){
   const tool:ToolDefinition={
     name:'dari_domain',
-    description:'先 discover。返回 expectedPlan 时，直接把该对象原样作为下一次工具调用参数，只含 action、domain、goals，不能改用 intent 或表达式。INTENT_DECISION 只向用户提问，模型不能代答。没有 expectedPlan 且有对应 intent 用 plan 传 domain、intent，可传同口径上次结果 followup。用户要改默认口径时改传 reconsider=true，禁止擅自换口径。未决先展示问题与选项，用户明确选择后才调用 decide 传 ref、goal，* 表示允许的并列比较。summarize 传结果 ref 和 cells 数组，每项仅 goal、row、field，引用返回事实和范围。unknownInDenominator=true 时必须说明未知计入分母，不计入分子。plan 传 domain 和 goals、expression、temporal 三者之一。时间序列传 temporal={series,periods,formula,mode,consecutive?}，mode 为 all、latest、matches 或 subjects（每主体最近一次命中）。formula 为指标名或 {op,arg,n}、{op,left,right}、{op,arg,value,unit}。事件传 temporal={event,metrics,seconds}。expression 的 population 为有效指标并集，where 过滤分母，match 判定命中。条件用 {all:[条件,条件]}、{any:[条件,条件]}、{not:条件}、{known:字段}、{field,op,value,unit} 或 {field,op,other}。percent 的 80% 输入 80。check 和 submit 依次使用计划 ref。drill 使用结果 ref、goal（临时目标为 expression 或 temporal）、从 0 开始的行号 row。',
+    description:'查占比优先直接调用 {"action":"answer"}，不传任何其他参数。Verified 包含已查证表格和摘要，不再重复调用 summarize。下钻用返回的 ref、goal、row。NeedsDecision 只向用户提问。Unsupported 再 discover。返回 expectedPlan 时，直接把该对象原样作为下一次工具调用参数，只含 action、domain、goals，不能改用 intent 或表达式。INTENT_DECISION 只向用户提问，模型不能代答。没有 expectedPlan 且有对应 intent 用 plan 传 domain、intent，可传同口径上次结果 followup。用户要改默认口径时改传 reconsider=true，禁止擅自换口径。未决先展示问题与选项，用户明确选择后才调用 decide 传 ref、goal，* 表示允许的并列比较。summarize 传结果 ref 和 cells 数组，每项仅 goal、row、field，引用返回事实和范围。unknownInDenominator=true 时必须说明未知计入分母，不计入分子。plan 传 domain 和 goals、expression、temporal 三者之一。时间序列传 temporal={series,periods,formula,mode,consecutive?}，mode 为 all、latest、matches 或 subjects（每主体最近一次命中）。formula 为指标名或 {op,arg,n}、{op,left,right}、{op,arg,value,unit}。事件传 temporal={event,metrics,seconds}。expression 的 population 为有效指标并集，where 过滤分母，match 判定命中。条件用 {all:[条件,条件]}、{any:[条件,条件]}、{not:条件}、{known:字段}、{field,op,value,unit} 或 {field,op,other}。percent 的 80% 输入 80。check 和 submit 依次使用计划 ref。drill 使用结果 ref、goal（临时目标为 expression 或 temporal）、从 0 开始的行号 row。',
     parameters:{type:'object',additionalProperties:false,required:['action'],properties:{
-      action:{enum:['discover','plan','check','submit','drill','decide','summarize'],type:'string'},domain:{type:'string'},
+      action:{enum:['answer','discover','plan','check','submit','drill','decide','summarize'],type:'string'},domain:{type:'string'},
       reconsider:{type:'boolean'},intent:{type:'string'},followup:{type:'string'},scope:{type:'string',enum:['once','session','personal','project','organization']},
       cells:{type:'array',items:{type:'object'}},
       temporal:{type:'object'},
@@ -24,6 +24,26 @@ export function installDomainTool(ctx:PluginContext,lookup:(session:object)=>Dom
       if(!connection||!session||!exec.agent||session!==exec.agent.session)throw Error('DOMAIN_UNAUTHORIZED');
       args=structuredClone(args);
       const action=(args as {action?:string})?.action;
+      async function approve(reason:string){
+        const permission=await ctx.get('approval')?.request({agent:exec.agent!,toolName:'dari_domain',callId:exec.callId,
+          reason,signal:exec.signal});
+        if(permission!=='allowed-once')throw Error('APPROVAL_REQUIRED');
+        exec.signal?.throwIfAborted();
+        if(refresh)await refresh(session!);
+        exec.signal?.throwIfAborted();
+        if(session!==exec.agent?.session||connection!==lookup(session!))throw Error('DOMAIN_UNAUTHORIZED');
+      }
+      if(action==='answer'){
+        if(Object.keys(args as object).length!==1)return {status:'Blocked',code:'INVALID_INPUT'};
+        let prepared;
+        try{prepared=connection.prepareAnswer(session)}
+        catch(error){return failure(error)}
+        if(prepared.status!=='Ready')return prepared;
+        try{
+          await approve('读取已检查的域统计结果并核验可见行摘要，不读取成员明细');
+          try{return prepared.finish()}catch(error){return failure(error)}
+        }finally{prepared.discard()}
+      }
       const choice=action==='decide'?structuredClone(args) as {ref:string;goal:string;scope?:Parameters<DomainSession['review']>[2]}:undefined;
       if(choice&&Object.keys(choice).some(k=>!['action','ref','goal','scope'].includes(k)))throw Error('INVALID_DECISION');
       if(choice&&connection.inspectRequest(session))return {status:'Blocked',code:'INTENT_REQUIRED'};
@@ -32,13 +52,7 @@ export function installDomainTool(ctx:PluginContext,lookup:(session:object)=>Dom
       const prompt=review&&[review.question,...review.decision.options.map(o=>o.label+' · '+o.effect),
         '生效范围为'+scopes[review.scope]+' ('+review.scope+')','本次确认只选择口径，读取数据将单独申请。'].join('\n');
       if(choice||action==='submit'||action==='drill'||action==='summarize'){
-        const permission=await ctx.get('approval')?.request({agent:exec.agent,toolName:'dari_domain',callId:exec.callId,
-          reason:prompt?prompt:action==='summarize'?'核对结果原始行':action==='submit'?'读取已检查的域统计结果':'读取选中行的参与成员',signal:exec.signal});
-        if(permission!=='allowed-once')throw Error('APPROVAL_REQUIRED');
-        exec.signal?.throwIfAborted();
-        if(refresh)await refresh(session);
-        exec.signal?.throwIfAborted();
-        if(session!==exec.agent.session||connection!==lookup(session))throw Error('DOMAIN_UNAUTHORIZED');
+        await approve(prompt??(action==='summarize'?'核对结果原始行':action==='submit'?'读取已检查的域统计结果':'读取选中行的参与成员'));
       }
       try{
         if(choice&&connection.inspectRequest(session))throw Error('STALE_INTENT');
@@ -60,7 +74,8 @@ export function installDomainTool(ctx:PluginContext,lookup:(session:object)=>Dom
           return value;
         }));
       }
-      catch(error){
+      catch(error){return failure(error)}
+      function failure(error:unknown){
         const code=error instanceof Error&&/^[A-Z_]+$/.test(error.message)?error.message:'DOMAIN_FAILED';
         return {error:code,repair:'重新 discover，核对授权域、目标和计划引用。'};
       }
