@@ -1,4 +1,4 @@
-import {createDariTools} from '@local/dari-model';
+import {createDariTools,statusRequest} from '@local/dari-model';
 import {ENABLE_KNOWLEDGE_SEARCH} from '@local/dari-model';
 import {reportExtractDariTool} from '@local/dari-model';
 import {moveEntryTool} from '@local/dari-model';
@@ -59,6 +59,6 @@ export function createTools({ knowledge, va, timeContext, attachments, approval,
       },
     },
   ];
-  const { tools, ...services } = createDariTools({config:config?.dari,knowledge,timeContext,attachments,drillEnabled});
+  const { tools, ...services } = createDariTools({intentProvider:statusRequest,config:config?.dari,knowledge,timeContext,attachments,drillEnabled});
   return Object.assign([...definitions, reportExtractDariTool({knowledge,approval,filePolicy}), removeFileTool({knowledge,approval,filePolicy}), moveEntryTool({knowledge,approval,filePolicy}), ...tools], services);
 }

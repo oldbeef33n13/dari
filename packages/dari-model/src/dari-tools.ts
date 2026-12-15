@@ -1,3 +1,4 @@
+import type {IntentProvider} from './intent-integrity.ts';
 import {availableParallelism} from 'node:os';
 import {randomUUID} from 'node:crypto';
 import {bindCapability} from './capability-receipt.ts';
@@ -42,7 +43,7 @@ function chartsOf(result:{chartBlocks?:ChartBlock[];interactionChart?:AnswerChar
 }
 
 
-export function createDariTools(options:{config:PluginConfig['dari'];knowledge:Knowledge;timeContext:TimeContext;attachments?:()=>AttachmentsService|undefined;drillEnabled?:(exec:ToolExec)=>boolean}){
+export function createDariTools(options:{intentProvider?:IntentProvider;config:PluginConfig['dari'];knowledge:Knowledge;timeContext:TimeContext;attachments?:()=>AttachmentsService|undefined;drillEnabled?:(exec:ToolExec)=>boolean}){
  const actions=deviceActions(session=>options.knowledge.ensureWorkspace({agent:{session}}));
  const views=viewActions(session=>options.knowledge.ensureWorkspace({agent:{session}}));
  const workers=new Map<string,{child:ChildProcessWithoutNullStreams;request:(value:unknown)=>Promise<any>}>();
@@ -144,15 +145,20 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   const zone=options.timeContext.zones.get(session);
   return {entry,key,context:{...context,timeZone:zone?.kind==='resolved'?zone.timeZone:null},clientTimeZoneStatus:zone?.kind??'missing'};
  }
- const drafts=new WeakMap<object,{ref:string;source:string;stamp:string;expires:number;checked:boolean;contributors?:ContributorPlan;required:string[];related?:RelatedPlan;replay:()=>void}>();
+ const drafts=new WeakMap<object,{ref:string;source:string;stamp:string;expires:number;checked:boolean;contributors?:ContributorPlan;required:string[];related?:RelatedPlan;replay:(exec:ToolExec)=>void}>();
  const canPlan=!!objects&&!c.uqlExecutor;
  const canDrill=(exec:ToolExec)=>!c.service&&dialect==='Sqlite'&&exec.agent&&
   'inject' in exec.agent&&typeof exec.agent.inject==='function'&&options.drillEnabled?.(exec);
+ function requirement(exec:ToolExec){
+  const session=exec.agent?.session;
+  if(session&&canPlan)return options.intentProvider?.(session,options.knowledge.ensureWorkspace(exec).settings.domain);
+ }
  async function capability(exec:ToolExec,goal?:Record<string,string|number>,required:string[]=[],additions?:unknown[]){
   const {entry}=environment(exec,false);
   const session=exec.agent!.session!;
   const stamp=snapshot(entry);
   if(!canPlan||!stamp)throw Error('当前工作区不支持能力规划');
+  const original=requirement(exec);
   const rules=entry.settings.businessPolicies;
   if(additions&&rules!==undefined&&!Array.isArray(rules))return {status:'Blocked',code:'INVALID_CATALOG'};
   const businessPolicies=additions?[...(Array.isArray(rules)?rules:[]),...additions]:rules;
@@ -166,13 +172,19 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
      !required.every(metric=>contributors?.actions.some(a=>a.metric===metric))))
    return {status:'Blocked',code:'DRILL_UNAVAILABLE'};
   const checked=result.evidence.find((e:{kind:string})=>e.kind==='Checked')?.keys;
+  if(original?.key!==requirement(exec)?.key)return {status:'Blocked',code:'STALE_INTENT'};
+  const issues=original?.verify?.(result.plan,checked,result.columns,required);
+  if(original?.question||issues?.length)return {status:'Blocked',code:'INTENT_MISMATCH',issues};
   const execution={source:result.source,contributors,required,related:result.related};
   let binding:ReturnType<typeof bindCapability>;
   try{
    binding=bindCapability({plan:result.plan,contract:result.contract,related:result.related,checked,
      actions:contributors?.actions.map(a=>a.metric)??[]},execution);
   }catch{return {status:'Blocked',code:'CAPABILITY_MISMATCH'};}
-  drafts.set(session,{ref,stamp,...execution,expires:Date.now()+10*60_000,checked:false,replay:binding.replay});
+  drafts.set(session,{ref,stamp,...execution,expires:Date.now()+10*60_000,checked:false,replay(current){
+   if(original?.key!==requirement(current)?.key)throw Error('STALE_INTENT：用户需求已变化，请重新规划。');
+   binding.replay();
+  }});
   return {status:'Proven',plan_ref:ref,plan:result.plan,checked,
    capability:{...binding.receipt,sessionDrill:!!contributors?.actions.length&&!!canDrill(exec)},
    drillCandidates:contributors?.actions.map(({metric,set,label})=>({metric,set,label}))??[]};
@@ -185,7 +197,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   if(!item||ref!==item.ref||item.expires<=Date.now()||item.stamp!==current)
    throw Error('STALE_PLAN：请用 dari_capability 重新发现、规划并检查，保留原口径。');
   if(submit&&!item.checked)throw Error('CHECK_REQUIRED：先用同一 plan_ref 调用 dari_check。');
-  item.replay();
+  item.replay(exec);
   return item;
  }
  const pathUsage='Pass the path of an existing .dari file inside the workspace in src_path. Relative and absolute paths are accepted. Example: { "src_path": "/path/of/source.dari" }.';
@@ -200,6 +212,11 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
     throw Error(canPlan?'Only src_path or plan_ref is accepted. Pass exactly one.':'Only src_path is accepted.');
    exec.signal?.throwIfAborted();
    const item=args.plan_ref===undefined?undefined:draft(exec,args.plan_ref,method==='resolve');
+   const verifyRequest=()=>{
+    if(item)item.replay(exec);
+    else if(requirement(exec))throw Error('INTENT_REQUIRED：请使用符合当前要求的 plan_ref。');
+   };
+   if(!item)verifyRequest();
    if(item?.required.length&&!canDrill(exec))
     throw Error('DRILL_UNAVAILABLE 当前会话不能提供所需下钻。');
    if(method==='check'){
@@ -225,6 +242,8 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
    if(item)drafts.delete(exec.agent!.session!);
    const result=await submit(env,request,exec.signal);
    exec.signal?.throwIfAborted();
+   verifyRequest();
+   if(item)requirement(exec)?.verifyRows?.(result.groupRows??result.groupPreview);
    if(item&&item.stamp!==snapshot(options.knowledge.ensureWorkspace(exec)))throw Error('STALE_PLAN：数据已变化，请重新规划。');
    if(typeof result.dataDocument!=='string'||typeof result.deliveryId!=='string')throw Error('DARI service must provide deliveryId and dataDocument');
    const links=new Map<string,string>(),fileUrls=new Map<string,string>(),artifacts=result.artifacts as Record<string,string>;
@@ -241,6 +260,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
     answer+='\n\n'+note+' [全部站点]('+links.get(name)+')';
     notices.push(note);
    }
+   verifyRequest();
    if(typeof agent?.inject!=='function')return {text:[...notices,'Answer delivery unavailable; forward the following Markdown verbatim:',answer].join('\n\n')};
    const deliveryId=result.deliveryId;
    await publish(deliveryId+'-data.md',result.dataDocument);
@@ -532,6 +552,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
    }
    for(const [at,message] of missing)
     notices.push(renderDiagnostics(request.source,[{at,stage:'runtime',severity:'warning',message}],'Warnings'));
+   verifyRequest();
    const messageId=deliveryId;agent.inject({id:messageId,role:'user',source:sourceMessage,content:[{type:'text',text:'Answer delivered: '+deliveryId}]});
    ticket?.delivered?.(messageId);
    return {text:['Succeed\n-------\n- answer message: '+messageId+'\nThe Answer is delivered; do not repeat it. 本轮已经对用户可见。本次交付已完成，空结果同样有效。请勿改稿或追加核查。即使有警告也不要改稿重交，只说明实际限制。Use the following displayed data for observations; HTML/SVG reading is unnecessary.',...notices,result.dataDocument].join('\n\n')};

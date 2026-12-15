@@ -197,7 +197,7 @@ export function compileGrouped(knowledge: Solver, backend: Backend, request: Goa
     if(contract.output.value!==(bound.input.kind==='share'?'share':'count')||
       (bound.input.kind==='matching')!==(contract.steps.length===2&&contract.steps[1].op==='CountIf'))
       throw Error('台账能力与目标不一致');
-    return { program, report: { status: 'Proven', source, ...(rule&&{leaf:{query,windowSource:'',keys:['site',...plan.identity.map((_,i)=>'key'+i)]}}), plan:{...plan,search,...(companion&&{also:companion.matches}),...(policy&&{onlinePolicy:policy}),...(rule&&{businessPolicy:rule,population:request.population})}, proof,contributors,
+    return { program, report: { status: 'Proven', source, ...(rule&&{leaf:{query,windowSource:'',keys:['site',...plan.identity.map((_,i)=>'key'+i)]}}), columns,plan:{...plan,search,...(companion&&{also:companion.matches}),...(policy&&{onlinePolicy:policy}),...(rule&&{businessPolicy:rule,population:request.population})}, proof,contributors,
       contract,evidence: [{ kind: 'Declared', domain: bound.label, identity: plan.identity },
         { kind: 'Derived', route: plan.route, operations: plan.operations,
           guards: [plan.source_scope, ...intermediates.map(p => p.source_scope), plan.group_scope] },

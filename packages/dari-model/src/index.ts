@@ -82,3 +82,4 @@ export {definitionPublication,type DomainDefinition,type Extension} from './defi
 export type {Authority} from './semantic-decision.ts';
 
 export {readRelease,releaseHead,type Grant} from './definition-releases.ts';
+export {statusRequest} from './adapters/ic/status-request.ts';

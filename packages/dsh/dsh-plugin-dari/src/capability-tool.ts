@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {focusedCapabilities,focusSchema,derivePolicy,designSchema,type ApprovalService,type AttachmentsService} from '@local/dari-model';
+import {statusRequest,focusedCapabilities,focusSchema,derivePolicy,designSchema,type ApprovalService,type AttachmentsService} from '@local/dari-model';
 import {intentSchema,resolveIntent,groupedOptions, isRecord, OBJECT_OUTPUT, workspaceSnapshot, type Knowledge, type PluginConfig, type ToolDefinition,
   type ToolExec} from '@local/dari-model';
 import {resolveTenant} from './tenant-resolution.ts';
@@ -42,6 +42,20 @@ export function createCapabilityTool(knowledge:Knowledge, config:PluginConfig, i
     },required:['action'],additionalProperties:false},
     output:{schema:OBJECT_OUTPUT,render:(_args:never,value:unknown)=>[{type:'text',text:JSON.stringify(value)}]},
     async execute(args:unknown,exec:ToolExec) {
+      const session=exec.agent?.session;
+      const current=()=>session&&statusRequest(session,knowledge.ensureWorkspace(exec).settings.domain);
+      let request:ReturnType<typeof statusRequest>;
+      try {request=current();}catch{return repair('UNAVAILABLE','请检查工作区和模型。');}
+      if(request?.question)return {status:'Ambiguous',code:'INTENT_DECISION',instruction:request.question};
+      const result=await run(args,exec,request,current);
+      if(!request)return result;
+      try {if(request.key!==current()?.key)return repair('STALE_INTENT','用户要求已变更，请重新规划。');}
+      catch{return stale();}
+      return {...result,expectedIntent:request.expectedIntent};
+    },
+  };
+
+  async function run(args:unknown,exec:ToolExec,request:ReturnType<typeof statusRequest>,current:()=>ReturnType<typeof statusRequest>){
       exec.signal?.throwIfAborted();
       if(!isRecord(args)||!Object.hasOwn(args,'action')||Object.keys(args).some(k=>!['focus','design','proposal_ref','export_policy','intent','tenant_name','days','zone','threshold'].includes(k)&&!Object.hasOwn(choices,k)))
         return repair('INVALID_INPUT','只传声明的业务参数。用 discover 核对目标和可选值，不能提供 SQL、计划、租户 ID 或步骤。');
@@ -179,6 +193,9 @@ export function createCapabilityTool(knowledge:Knowledge, config:PluginConfig, i
         if(match.status!=='unique')return {status:match.status==='unavailable'?'Blocked':'Ambiguous',
           code:'TENANT_'+match.status.toUpperCase(), candidates:match.candidates.map(c=>c.name),more:match.more,instruction:match.instruction};
         const tenant=match.candidates[0];
+        if(request?.tenant&&request.tenant!==tenant.name)
+          return repair('INTENT_TENANT','租户与用户指定的公司不符，请核对。');
+        if(request?.key!==current()?.key)return repair('STALE_INTENT','请按最新用户要求规划。');
         if(proposal){
           const service=approval?.();
           if(!service||!exec.agent)return repair('CONFIRMATION_UNAVAILABLE','缺少宿主确认服务，提案未执行。');
@@ -205,6 +222,7 @@ export function createCapabilityTool(knowledge:Knowledge, config:PluginConfig, i
           {goal:raw.goal,population,...(typeof raw.also==='string'&&{also:String(raw.also)}),...(raw.online!==undefined&&{online:String(raw.online)}),
           ...(raw.denominator!==undefined&&{denominator:String(raw.denominator)}),tenant:tenant.id},required,proposal?.candidate.additions);
         if(stamp!==snapshot())return stale();
+        if(result.code==='INTENT_MISMATCH')return {...repair(result.code,'计划遗漏或改变用户要求。请一次传入完整 expectedIntent 作为 intent，保留租户。'),issues:result.issues};
         if(result.code==='STALE_POLICY')return repair(result.code,result.reason,'intent.policy');
         if(result.code==='INVALID_ONLINE_POLICY'||result.code==='INCOMPATIBLE_POLICY')return repair(result.code,result.reason,'onlinePolicy');
         if(result.code==='DRILL_UNAVAILABLE')return repair(result.code,'无法证明所需下钻或当前会话不支持交互，不能省略此要求。','intent.drill');
@@ -235,6 +253,5 @@ export function createCapabilityTool(knowledge:Knowledge, config:PluginConfig, i
         if(stamp!==snapshot())return stale();
         return repair('UNAVAILABLE','当前能力服务不可用。用 dari_kg_discover 和标准 DARI 文件流程，保留原口径。');
       }
-    },
-  };
+  }
 }
