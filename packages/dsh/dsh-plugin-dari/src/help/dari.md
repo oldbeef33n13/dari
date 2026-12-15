@@ -6,9 +6,9 @@
 
 `data name = expr;` 声明数据节点，`report name = tree! { Report [...] };` 声明报告，唯一交付根写 `answer tree! { Answer [...] };`。顶层 `data` 或纯 `do { let x = ...; x }` 可以准备时间边界和标量。行末注释用 `#`。对象字段用 `:`，展示组件属性用 `=`。`!` 表示专门语法，例如 `query_remote! { ... }`、`from_union!(Type, [Dataset, ...])`。
 
-用 `dari_kg_info` 查 Dataset、Relation、成员和类型的公开符号。行的粒度由来源和关系决定，身份由契约声明。按字段 `group_by({...})` 后每组一行，用 `project` 输出分组键和 `count()`、`avg(列)` 等计算。`group_by(node)` 按身份分组，`group_by({owner:node,kind:d.kind})` 可混合身份与维度。相同显示名称可以对应不同身份。枚举作为排序键时，模型须声明其业务顺序。
+用 `dari_kg_info` 点读 `T`、`T::字段`、`枚举::成员` 和关系。`from(T::SOURCE)` 读取全集，`from(T::子集名)` 读取 Subset，`from_union!(T, T::ALL)` 读取 UnionSet。行的粒度由来源和关系决定，身份由契约声明。按字段 `group_by({...})` 后每组一行，用 `project` 输出分组键和 `count()`、`avg(列)` 等计算。`group_by(node)` 按身份分组，`group_by({owner:node,kind:d.kind})` 可混合身份与维度。相同显示名称可以对应不同身份。枚举作为排序键时，模型须声明其业务顺序。
 
-`Option(T)` 表示可空值，`Bool` 筛选条件需明确空值行为。例如 `(条件) |> unwrap_or(False)` 将空值视为不匹配。单次远端结果上界为 500 行，LineChart 至多 500 行，其余组件至多 110 行。全部设备清单和按设备类型分开的各张明细表，用直接投影、明确排序与 `truncate(110)` 保留总数，DSH 可逐表分页和搜索全部命中记录。表格的 110 行仅指原文预览。需要前 N 名时按业务排序后用 `top(N)`。
+`Option(T)` 表示可空值，`Bool` 筛选条件需明确空值行为。例如 `(条件) |> unwrap_or(False)` 将空值视为不匹配。单次远端结果上界为 500 行，普通 Table 和 LineChart 至多 500 行，透视表和其余图表至多 110 行。全部设备清单和按设备类型分开的各张明细表，用直接投影、明确排序与 `truncate(110)` 保留总数，DSH 可逐表分页和搜索全部命中记录。表格的 110 行仅指原文预览。需要前 N 名时按业务排序后用 `top(N)`。
 
 表头排序、列筛选、搜索、分页和导出由宿主提供。可验证的设备档案、分类图联动、日均趋势改期和下钻会自动推导。用户指定了联动目标、优先顺序、分层路径、站点或当前告警摘要时，用 `interaction!` 表达选择，详见 `help::DELIVERY`。交付后以回执「交互能力」为准。
 
@@ -21,7 +21,7 @@ data ctx = context! { now: Context::Now };
 data start_at = to_datetime_utc(ctx.now - 604800000);
 data end_at = to_datetime_utc(ctx.now);
 data events = query_remote! {
-    let e = from(demo::Events);
+    let e = from(demo::Event::SOURCE);
     let matching = e |> filter(e.occurred_at >= start_at)
                      |> filter(e.occurred_at < end_at);
     let grouped = matching |> group_by({category: e.category});
@@ -39,4 +39,4 @@ answer tree! {
 };
 ```
 
-`tree!` 负责组织展示。正文引用已求得的标量用 `UseValue(ref = name)`，引用报告用 `UseReport(ref = name)`。检查失败时按 `dari_check` 返回的位置和原因修稿，提交后核对实际展示的数据。
+`tree!` 负责组织展示。正文引用已求得的标量用 `UseValue(ref = name)`，引用报告用 `UseReport(ref = name)`。检查失败时按 `dari_check` 返回的位置和原因修稿。

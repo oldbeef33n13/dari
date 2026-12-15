@@ -12,8 +12,7 @@
   "./service": "./src/service.ts"
  },
  "bin": {
-  "dari": "./lib/dari.mjs",
-  "dari-lsp": "./lib/dari.mjs"
+  "dari": "./lib/dari.mjs"
  },
  "files": [
   "lib"

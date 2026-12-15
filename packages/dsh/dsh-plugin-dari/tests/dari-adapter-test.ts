@@ -20,11 +20,11 @@ try{
  assert(tools.some(t=>t.name==='dari_submit'));
  const info:any=await call('dari_kg_info',{ids:['datasets/device_kpi','ic::NetworkDeviceKpi::cpu_usage','entities/device','relations/server_belongs_to_tenant','datasets/missing']});
  const text=renderInfo({},info)[0].text!;
- assert.match(text,/ic::NETWORK_DEVICE_KPI/);assert.match(text,/cpu_usage/);assert.match(text,/Percent|CpuUtilization/);assert.match(text,/ic::SERVER_BELONGS_TO_TENANT/);assert.match(text,/读取失败/);
- assert.equal(info.data.items.find((i:any)=>i.id==='datasets/device_kpi/measures/cpu_usage').dari.dataset,'ic::NETWORK_DEVICE_KPI');
- assert.equal(info.data.items.find((i:any)=>i.id==='entities/device').dari.datasets[0].symbol,'ic::NETWORK_DEVICE_KPI');
+ assert.match(text,/ic::NetworkDeviceKpi::SOURCE/);assert.match(text,/cpu_usage/);assert.match(text,/Percent|CpuUtilization/);assert.match(text,/ic::SERVER_BELONGS_TO_TENANT/);assert.match(text,/读取失败/);
+ assert.equal(info.data.items.find((i:any)=>i.id==='datasets/device_kpi/measures/cpu_usage').dari.dataset,'ic::NetworkDeviceKpi::SOURCE');
+ assert.equal(info.data.items.find((i:any)=>i.id==='entities/device').dari.datasets[0].symbol,'ic::NetworkDeviceKpi::SOURCE');
  writeFileSync(join(root,'test.dari'),`data ctx = context! { epoch_millis: Context::Now, time_zone: Context::ClientTz };
- data rows = query_remote! {let a = from(ic::NETWORK_DEVICE_KPI);let output = a |> group_by(a)
+ data rows = query_remote! {let a = from(ic::NetworkDeviceKpi::SOURCE);let output = a |> group_by(a)
  |> project({device:a.device_kpi_res_id,cpu:a.cpu_usage}); output |> order_by(desc(output.cpu)) |> top(5)};
 
  report report = tree! {Report [h1 ["CPU"],Table(data = rows),BarChart(data = rows, spec = {category:$.device,value:$.cpu})]};

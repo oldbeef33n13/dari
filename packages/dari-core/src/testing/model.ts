@@ -27,7 +27,7 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
         datasets:{'demo::DeviceKpi':dataset},
         check_type(intent:IntentType,encoded:EncodedIntent){
             stats.checks++;
-            if(intent.nodes.length!==1||intent.root!==0||intent.nodes[0].dataset!==dataset)fail('Fixture model supports one DeviceKpi node');
+            if(intent.source.kind!=='scan'||intent.source.nodes.length!==1||intent.source.root!==0||intent.source.nodes[0].dataset!==dataset)fail('Fixture model supports one DeviceKpi node');
             const output:Record<string,QueryExprType>=Object.create(null);
             const fields:Record<string,Type>=Object.create(null);
             const slots:Slot[]=[];
@@ -76,8 +76,8 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
                     if(!projected||ordered||!step.terms.length)fail('Model ordering requires a projection');
                     for(const term of step.terms){member(outputRef(term.value));type(term.value);}
                     order=step.terms;ordered=true;
-                }else if(step.kind==='take'||step.kind==='take_opt'){
-                    const count=step.kind==='take_opt'?1:step.count;
+                }else if(step.kind==='take'){
+                    const count=step.count;
                     if((!ordered&&!Object.values(output).every(e=>member(e).kind==='measure'))||!Number.isInteger(count)||count<1||count>MAX_RESULT_ROWS)fail('Model query requires order_by and a static take <= 500');
                     take=count;
                 }else fail('Unsupported model operation '+(step as {kind:string}).kind);
@@ -116,7 +116,7 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
                 if(member(e).kind==='measure')fields[name]=optional(fields[name]);
             }
             const columns=Object.entries(fields).map(([name,t])=>({name,...storage(t)}));
-            return {element:{kind:'schema',fields},container:intent.steps.at(-1)?.kind==='take_opt'?'option':'table',receipt:proofTarget(intent,model.contractId,encoded),maxRows,plan:{sql:text,slots,columns,max_rows:maxRows} satisfies Prepared};
+            return {element:{kind:'schema',fields},container:'table',receipt:proofTarget(intent,model.contractId,encoded),maxRows,plan:{sql:text,slots,columns,max_rows:maxRows} satisfies Prepared};
         },
         execute(plan:unknown,parameters:unknown[]){
             stats.executions++;

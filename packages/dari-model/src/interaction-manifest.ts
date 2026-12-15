@@ -13,9 +13,9 @@ export function devicePolicy(rules:CheckedInteraction[],field:string|undefined,n
    notices.push('交互未启用。设备档案必须绑定到已核实身份的设备名称列。');continue;
   }
   const target=rule.kind==='navigate'?rule.target:undefined;
-  const site=target==='ic::SITE'&&rule.via==='ic::DEVICE_BELONGS_TO_SITE'||
+  const site=target==='ic::Site::SOURCE'&&rule.via==='ic::DEVICE_BELONGS_TO_SITE'||
    rule.kind==='action'&&rule.target==='ic::device_site';
-  const tenantInfo=target==='ic::TENANT'&&rule.via==='ic::DEVICE_BELONGS_TO_TENANT'||
+  const tenantInfo=target==='ic::Tenant::SOURCE'&&rule.via==='ic::DEVICE_BELONGS_TO_TENANT'||
    rule.kind==='action'&&rule.target==='ic::device_tenant';
   const alarms=rule.kind==='action'&&rule.target==='ic::current_alarms';
   const key=site?'site':tenantInfo?'tenantInfo':alarms?'alarms':

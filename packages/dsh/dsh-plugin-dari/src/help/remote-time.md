@@ -12,7 +12,7 @@
 
 ```dari
 data rows = query_remote! {
-    let a = from(demo::Samples);
+    let a = from(demo::Sample::SOURCE);
     let grouped = a |> group_by({day: utc_bucket(a.ts, CalendarUnit::Day)});
     let daily = grouped |> project({day: grouped.day, value: avg(a.metric)});
     daily |> order_by(asc(daily.day)) |> top(100)
@@ -26,7 +26,7 @@ EpochMillis 先显式 to_datetime_utc，再 utc_bucket；远端转换源须为�
 ```dari
 data ctx = context! { tz: Context::ClientTz };
 data daily = query_remote! {
-    let a = from(demo::Samples);
+    let a = from(demo::Sample::SOURCE);
     let grouped = a |> group_by({day: calendar_bucket(a.ts, CalendarUnit::Day, ctx.tz)});
     let daily = grouped |> project({day: grouped.day, value: avg(a.metric)});
     daily |> order_by(asc(daily.day)) |> top(100)
@@ -34,3 +34,7 @@ data daily = query_remote! {
 ```
 
 固定地区用 `TimeZone` 显式指定，例如 `data zone = TimeZone("America/New_York");`。示例使用 `America/New_York` 演示语法；实际地区应来自用户要求或上下文，不能从示例推定。远端 zone 须为非空 TimeZone 参数，普通 String 成员不是地区身份。模型决定日历语义，适配 PostgreSQL 和 SQLite；分桶键用于分组，筛选边界用 `DateRange` 和 `at_zone`。无效地区报错，无默认时区回退；DateTimeLocal 和固定时长分桶尚未提供。
+
+## 按窗口起点分桶
+
+`group_by({slot: deny_none(fixed_bucket(t, start, 3600000, 24))})` 从 `start` 起每小时分一桶，返回桶起点。时间列和起点均用 DateTimeUtc，起点为非空参数。宽度（毫秒）和桶数为正整数字面量。每桶左闭右开，空时间和窗口外的行得到空键。`deny_none` 排除这些行，`allow_none` 将其合为一组。空桶不会生成记录。支持 SQLite 和 PostgreSQL。

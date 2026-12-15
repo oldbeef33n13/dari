@@ -2,7 +2,7 @@ import {encodePart} from './knowledge-graph.ts';
 import {knowledgePoints} from './point-knowledge.ts';
 import {knowledgeNode,semanticId} from './semantic-id.ts';
 import {lexicalQuery,matchLexical} from './knowledge-match.ts';
-import type {SemanticGraph,VirtualSubDataset} from './knowledge-graph.ts';
+import type {SemanticGraph,Subset} from './knowledge-graph.ts';
 
 const record=(v:unknown):v is Record<string,any>=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const compare=(a:string,b:string)=>a<b?-1:a>b?1:0;
@@ -57,7 +57,7 @@ export function searchPoints(graph:SemanticGraph,args:Record<string,any>){
 }
 
 type Edge={from:string;to:string;relation:string;cardinality:Record<string,unknown>|null;key:unknown;guard:unknown;from_role?:string;to_role?:string};
-type Path={nodes:string[];edges:Edge[];filters?:{endpoint:'from'|'to';predicate:VirtualSubDataset['predicate']}[]};
+type Path={nodes:string[];edges:Edge[];filters?:{endpoint:'from'|'to';predicate:Subset['predicate']}[]};
 export function routePoints(graph:SemanticGraph,args:Record<string,any>){
   const direct=findRoutes(graph,args);
   const subset=(id:string)=>id.startsWith('datasets/')

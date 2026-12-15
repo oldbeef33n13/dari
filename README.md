@@ -31,6 +31,28 @@ node packages/dari/lib/dari.mjs check examples/device.dari --integration example
 
 DARI 文件不能加载模块或执行任意 JavaScript；integration 是由启动命令选择的可信宿主代码。包之间通过各自公开出口引用，集成方按 [集成接口](docs/INTEGRATION.md) 提供模型与展现实现。
 
+## 批量导出 SQL
+
+```sh
+dari generate-sql -o ./dari-sqls -f sqlite,uql ./cases/*.dari
+dari generate-sql --model ./model.wasm --o ./dari-sqls -f postgres,uql \
+  --now 2026-12-15T08:00:00+08:00 --timezone Asia/Shanghai @cases.txt
+```
+
+`@cases.txt` 每行一个文件名，相对路径以清单所在目录为准。默认从每份稿件所在目录向上查找 `dari.json` 的 `model`。所有稿件和方言共用启动时刻和本机时区，可用 `--now` 和 `--timezone` 固定。`--inputs` 接受 JSON 对象。
+
+命令离线编译每份稿件的远端查询，写入 `<输出目录>/<方言>/<稿名>.sql`。同名稿件按输入顺序追加编号。`manifest.json` 记录本批文件、方言、生成路径、查询行号和失败诊断。单项失败时继续处理其余稿件，最终退出码为 1。重用输出目录时按本次清单选择文件。
+
+```sql
+--- data result
+SELECT * FROM example WHERE owner = $1 AND active = $2
+--- bindings: {"1":{"type":"String","ref":"prev_data"},"2":{"type":"Int","value":1}}
+```
+
+每段独立绑定，从 1 编号。PostgreSQL 的 `$n` 对应编号 `n`，SQLite 和 UQL 的 `?` 按出现顺序编号。`type` 使用模型参数的存储类型。模型自行生成的常量按绑定值推断类型，无法推断时标为 `Unknown`。
+
+`value` 记录已编码的已知值，包括 `null`。未知值用 `ref` 标明上游查询或外部输入名，有多个依赖时使用名称数组。清单中 `deferred` 列出相应参数编号。执行前须按原稿表达式计算这些值。`truncate` 的总数查询单列为 `result.total`，透视排名随主查询一起生成。
+
 ## 编辑器
 
 ```sh

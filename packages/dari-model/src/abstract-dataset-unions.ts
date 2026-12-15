@@ -1,9 +1,9 @@
 import {isRecord} from './host.ts';
-import type {AbstractDatasetUnion} from './knowledge-graph.ts';
+import type {UnionSet} from './knowledge-graph.ts';
 
-export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>boolean):Map<string,AbstractDatasetUnion>{
+export function readUnionSets(value:unknown,hasDataset:(id:string)=>boolean):Map<string,UnionSet>{
   if(!Array.isArray(value))throw Error('Invalid abstract dataset unions');
-  const unions=new Map<string,AbstractDatasetUnion>();
+  const unions=new Map<string,UnionSet>();
   const collections=new Map<string,string>();
   const providers=new Map<string,string>();
   for(const declaration of value){
@@ -15,7 +15,7 @@ export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>
        !Array.isArray(declaration.datasets)||!declaration.datasets.length||
        declaration.datasets.some(id=>typeof id!=='string'||!hasDataset(id)))throw Error('Invalid abstract dataset union declaration');
     const datasets=[...new Set<string>(declaration.datasets)];
-    let members:AbstractDatasetUnion['members'];
+    let members:UnionSet['members'];
     if(declaration.members!==undefined){
       if(!declaration.rowType||!Array.isArray(declaration.members)||declaration.members.length!==datasets.length)
         throw Error('Invalid abstract dataset union members');
@@ -28,6 +28,15 @@ export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>
           throw Error('Invalid abstract dataset union member mapping');
         seen.add(member.dataset);
         const fields=member.fields as [string,string][];
+        const variants=member.variants??[];
+        if(!Array.isArray(variants)||variants.some(entry=>!Array.isArray(entry)||entry.length!==2||
+          !fields.some(([name])=>name===entry[0])||!Array.isArray(entry[1])||
+          entry[1].some(pair=>!Array.isArray(pair)||pair.length!==2||pair.some(name=>typeof name!=='string'||!name))))
+          throw Error('Invalid abstract dataset union variant mapping');
+        const domains=member.domains??[];
+        if(!Array.isArray(domains)||domains.some(entry=>!Array.isArray(entry)||entry.length!==2||
+          !fields.some(([name])=>name===entry[0])||!Array.isArray(entry[1])||entry[1].some(value=>typeof value!=='string')))
+          throw Error('Invalid union field domain');
         const constants=member.constants;
         if(constants!==undefined&&(!Array.isArray(constants)||
           constants.some(entry=>!Array.isArray(entry)||entry.length!==2||typeof entry[0]!=='string'||
@@ -47,14 +56,27 @@ export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>
           collections.set(symbol,field);
           providers.set(key,symbol);
         }
-        return {dataset:member.dataset,fields,...(traits.length?{traits:traits as [string,string][]}:{}),constants:constants as [string,string][]|undefined};
+        return {
+          dataset:member.dataset, fields,
+          ...(domains.length ? {domains:domains as [string,string[]][]} : {}),
+          ...(variants.length ? {variants:variants as [string,[string,string][]][]} : {}),
+          ...(traits.length ? {traits:traits as [string,string][]} : {}),
+          ...(constants !== undefined ? {constants:constants as [string,string][]} : {})
+        };
       });
     }
     const identityKeys=declaration.identityKeys??[];
-    if(!Array.isArray(identityKeys)||new Set(identityKeys).size!==identityKeys.length||
-       identityKeys.some(key=>typeof key!=='string'||!key||!members?.every(member=>member.fields.some(([field])=>field===key))))
-      throw Error('Invalid abstract dataset identity keys for '+declaration.id);
-    let relations:AbstractDatasetUnion['relations'];
+    const subjectKeys=declaration.subjectKeys??[];
+    const subjectAttributes=declaration.subjectAttributes??[];
+    const referenceKeys=declaration.referenceKeys??[];
+    for(const [label,keys] of Object.entries({identity:identityKeys,subject:subjectKeys,subjectAttributes,reference:referenceKeys})){
+      if(!Array.isArray(keys)||new Set(keys).size!==keys.length||
+         keys.some(key=>typeof key!=='string'||!key||!members?.every(member=>member.fields.some(([field])=>field===key))))
+        throw Error('Invalid abstract dataset '+label+' keys for '+declaration.id);
+    }
+    if(Array.isArray(subjectAttributes)&&subjectAttributes.length&&(!Array.isArray(subjectKeys)||!subjectKeys.length))
+      throw Error('Subject attributes require subject keys for '+declaration.id);
+    let relations:UnionSet['relations'];
     if(declaration.relations!==undefined){
       if(!members||!Array.isArray(declaration.relations))throw Error('Invalid abstract dataset union relations');
       const symbols=new Set<string>();
@@ -84,13 +106,22 @@ export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>
     }
     if(declaration.all&&[...unions.values()].some(union=>union.all===declaration.all))
       throw Error('Duplicate abstract dataset union member list '+declaration.all);
-    unions.set(declaration.id,{id:declaration.id,...(typeof declaration.description==='string'?{description:declaration.description}:{}),all:typeof declaration.all==='string'?declaration.all:undefined,
-      rowType:typeof declaration.rowType==='string'?declaration.rowType:undefined,names:declaration.names,datasets,members,relations,...(identityKeys.length?{identityKeys}:{})});
+    unions.set(declaration.id,{
+      id:declaration.id, names:declaration.names, datasets,
+      ...(typeof declaration.description==='string'?{description:declaration.description}:{}),
+      ...(typeof declaration.all==='string'?{all:declaration.all}:{}),
+      ...(typeof declaration.rowType==='string'?{rowType:declaration.rowType}:{}),
+      ...(members !== undefined ? {members} : {}),
+      ...(relations !== undefined ? {relations} : {}),
+      ...(Array.isArray(identityKeys)&&identityKeys.length?{identityKeys}:{}),
+      ...(Array.isArray(referenceKeys)&&referenceKeys.length?{referenceKeys}:{}),
+      ...(Array.isArray(subjectAttributes)&&subjectAttributes.length?{subjectAttributes}:{}),
+      ...(Array.isArray(subjectKeys)&&subjectKeys.length?{subjectKeys}:{})});
   }
   return unions;
 }
 
-export function unionTraits(union:AbstractDatasetUnion){
+export function unionTraits(union:UnionSet){
   const entries=new Map<string,{symbol:string;member:string;datasets:string[]}>();
   for(const source of union.members??[]){
     for(const [symbol,member] of source.traits??[]){

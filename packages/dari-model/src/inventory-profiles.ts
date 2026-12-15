@@ -1,5 +1,5 @@
 import {check,present,resolve,type SqlRow,type TablePreview} from '@local/dari-core';
-import {alarmProfile,alarmScope,inventoryProfile,resourceKinds,type RelatedIdentity} from './device-profile.ts';
+import {deviceIdentity,alarmProfile,alarmScope,inventoryProfile,resourceKinds,type RelatedIdentity} from './device-profile.ts';
 import {formatTime} from './time-display.ts';
 import {unionKindIndex} from './union-page.ts';
 import type {Address,Backend,Display,NavDetail,NavLink} from './navigation-types.ts';
@@ -87,12 +87,12 @@ function read(backend:Backend,body:string,columns:string[],prepare:boolean,displ
 function organization(backend:Backend,a:Address,prepare:boolean,display:Display):NavDetail|undefined{
  const site=a.domain==='site';
  const source=site?`
-  let s=from(ic::SITE);let t=from(ic::TENANT);
+  let s=from(ic::Site::SOURCE);let t=from(ic::Tenant::SOURCE);
   let r=s |> filter(s.site_id == ic::SiteById(${quote(a.id)}))
    |> connect(allow_none(ic::SITE_BELONGS_TO_TENANT),s,t)
    |> project({id:s.site_id,name:s.site_name,alias:s.alias,kind:s.site_type,org:t.tenant_name,tid:t.tenant_id});
   r |> order_by(asc(r.id)) |> top(2)`:`
-  let t=from(ic::TENANT);
+  let t=from(ic::Tenant::SOURCE);
   let r=t |> filter(t.tenant_id == ic::TenantById(${quote(a.id)}))
    |> project({id:t.tenant_id,name:t.tenant_name});
   r |> order_by(asc(r.id)) |> top(2)`;
@@ -122,10 +122,10 @@ function listing(a:Address){
   ${bySite?`|> connect(deny_none(ic::${siteRel}),${root},s) |> filter(s.site_id == ${scope})`:''}
   ${!bySite||tenant?`|> connect(deny_none(ic::${tenantRel}),${root},t)
     |> filter(t.tenant_id == ic::TenantById(${quote(bySite?tenant:id)}))`:''}`;
- const nodes=(bySite?'let s=from(ic::SITE);':'')+(!bySite||tenant?'let t=from(ic::TENANT);':'');
+ const nodes=(bySite?'let s=from(ic::Site::SOURCE);':'')+(!bySite||tenant?'let t=from(ic::Tenant::SOURCE);':'');
  const limit=pageSize+1;
  if(domain==='tenant-sites')return {
-  source:`let s=from(ic::SITE);let t=from(ic::TENANT);
+  source:`let s=from(ic::Site::SOURCE);let t=from(ic::Tenant::SOURCE);
     let r=s |> connect(deny_none(ic::SITE_BELONGS_TO_TENANT),s,t)
      |> filter(t.tenant_id == ${scope})
      |> project({id:s.site_id,name:s.site_name,kind:s.site_type,owner:t.tenant_id});
@@ -139,11 +139,11 @@ function listing(a:Address){
  };
  const device=domain==='device-alarms',scoped=alarmScope(a,'r');
  return {
-  source:`let a=from(ic::CURRENT_ALARM);${device?scoped.nodes:nodes}
+  source:`let a=from(ic::CurrentAlarm::SOURCE);${device?scoped.nodes:nodes}
     let r=a ${device?scoped.join:join('a','ALARM_SITE_REFERENCE','ALARM_BELONGS_TO_TENANT')}
      |> project({id:a.alarm_csn,name:a.alarm_name,at:to_datetime_utc(a.alarm_occur_utc_raw),severity:a.alarm_severity,
       owner:${device?'a.main_device_id':bySite?'s.site_id':'t.tenant_id'},kind:a.resource_kind,org:a.alarm_tenant_id});
-    r ${device?`|> filter((r.owner == ${quote(id)}) |> unwrap_or(False)) ${scoped.filter}`:''}
+    r ${device?`|> filter((r.owner == ${deviceIdentity(id)}) |> unwrap_or(False)) ${scoped.filter}`:''}
      |> order_by(desc(r.at),desc(r.id)) |> top(${limit})`,columns:['name','severity','at'],target:'alarm'
  };
 }
@@ -185,24 +185,24 @@ function list(backend:Backend,a:Address,prepare:boolean,display:Display):NavDeta
 // own reference. An array and FC switch may share an ID. Exclude their
 // samples if the same tenant owns both and the source cannot disambiguate.
 const metrics={
- NetworkDevice:['NETWORK_DEVICE_KPI','NETWORK_DEVICE','NETWORK_DEVICE_KPI_BELONGS_TO_NETWORK_DEVICE',
+ NetworkDevice:['NetworkDeviceKpi::SOURCE','NetworkDevice::SOURCE','NETWORK_DEVICE_KPI_BELONGS_TO_NETWORK_DEVICE',
   'id','NetworkDeviceById','device_kpi_tenant_id','device_kpi_ts_raw','device_cpu_sample','device_memory_sample'],
- Server:['SERVER_KPI','SERVER_DEVICE','SERVER_KPI_OF_SERVER',
+ Server:['ServerKpi::SOURCE','ServerDevice::SOURCE','SERVER_KPI_OF_SERVER',
   'id','ServerById','tenant_id','server_kpi_ts_raw','server_cpu_sample','server_memory_sample'],
- Storage:['STORAGE_DEVICE_KPI','STORAGE_DEVICE','STORAGE_DEVICE_HAS_KPI',
+ Storage:['StorageDeviceKpi::SOURCE','StorageDevice::SOURCE','STORAGE_DEVICE_HAS_KPI',
   'id','StorageById','tenant_id','ts','cpu_usage','memory_usage'],
- FcSwitch:['STORAGE_DEVICE_KPI','FC_SWITCH','FC_SWITCH_HAS_STORAGE_DEVICE_KPI',
+ FcSwitch:['StorageDeviceKpi::SOURCE','FcSwitch::SOURCE','FC_SWITCH_HAS_STORAGE_DEVICE_KPI',
   'id','FcSwitchById','tenant_id','ts','cpu_usage','memory_usage'],
- PonElement:['PON_DEVICE_KPI','PON_DEVICE','PON_DEVICE_HAS_KPI',
+ PonElement:['PonDeviceKpi::SOURCE','PonDevice::SOURCE','PON_DEVICE_HAS_KPI',
   'id','PonElementById','tenant_id','ts','cpu_usage','mem_usage']
 } as const;
 function performance(backend:Backend,a:Address,prepare:boolean,display:Display):NavDetail|undefined{
  if(!a.kind||!Object.hasOwn(metrics,a.kind)||!valid(a.tenant))throw Error('Invalid performance scope');
  const [dataset,device,relation,identity,ctor,tenant,time,cpu,memory]=metrics[a.kind as keyof typeof metrics];
- const storage=dataset==='STORAGE_DEVICE_KPI';
- const reversed=storage||dataset==='PON_DEVICE_KPI';
+ const storage=dataset==='StorageDeviceKpi::SOURCE';
+ const reversed=storage||dataset==='PonDeviceKpi::SOURCE';
  const other=storage?metrics[a.kind==='Storage'?'FcSwitch':'Storage']:undefined;
- const owner=device==='NETWORK_DEVICE'?'device_tenant_id':'tenant_id';
+ const owner=device==='NetworkDevice::SOURCE'?'device_tenant_id':'tenant_id';
  const size=12;
  const body=`let k=from(ic::${dataset});let d=from(ic::${device});
    ${other?'let alt=from(ic::'+other[1]+');':''}

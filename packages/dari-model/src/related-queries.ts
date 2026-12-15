@@ -1,3 +1,4 @@
+import {provesGrain} from './grain-proof.ts';
 import {type ScoreBinding,type LeafBinding,type BusinessPolicy,type ScorePolicy} from './business-policy.ts';
 import {scoreTable} from './score-results.ts';
 import {searchScore} from './composition-adapters.ts';
@@ -15,7 +16,7 @@ export type RelatedPlan={score?:ScorePlan;result:'score'|'count'|'share'|'compar
   runtimeIdentity?:Record<string,string[]>;
   operator?:'>'|'<';statistic?:'mean'|'max';title?:string;unit?:string;labels:string[];bindings:string[]};
 const leaves={
-  ports:`let p=from(ic::NETWORK_PORT); let t=from(ic::TENANT); let d=from(ic::NETWORK_DEVICE); let u=from(ic::TENANT);
+  ports:`let p=from(ic::NetworkPort::SOURCE); let t=from(ic::Tenant::SOURCE); let d=from(ic::NetworkDevice::SOURCE); let u=from(ic::Tenant::SOURCE);
 let scoped=p |> connect(deny_none(ic::NETWORK_PORT_BELONGS_TO_TENANT),p,t)
  |> connect(deny_none(ic::PORT_BELONGS_TO_NETWORK_DEVICE),p,d)
  |> connect(deny_none(ic::NETWORK_DEVICE_BELONGS_TO_TENANT),d,u)
@@ -23,24 +24,24 @@ let scoped=p |> connect(deny_none(ic::NETWORK_PORT_BELONGS_TO_TENANT),p,t)
 let g=scoped |> group_by({port:p.port_id,device:d.id,idx:p.port_index});
 let out=g |> project({port:g.port,device:g.device,idx:g.idx,copies:count()});
 out |> order_by(asc(out.port),asc(out.device),asc(out.idx)) |> truncate(110)`,
-  devices:`let d=from(ic::NETWORK_DEVICE); let s=from(ic::SITE); let t=from(ic::TENANT); let u=from(ic::TENANT);
+  devices:`let d=from(ic::NetworkDevice::SOURCE); let s=from(ic::Site::SOURCE); let t=from(ic::Tenant::SOURCE); let u=from(ic::Tenant::SOURCE);
 let scoped=d |> connect(deny_none(ic::NETWORK_DEVICE_LOCATED_AT_SITE),d,s) |> connect(deny_none(ic::NETWORK_DEVICE_BELONGS_TO_TENANT),d,t)
  |> connect(deny_none(ic::SITE_BELONGS_TO_TENANT),s,u)
  |> filter(t.tenant_id==ic::TenantById("@tenant") && u.tenant_id==ic::TenantById("@tenant"));
 let g=scoped |> group_by({site:s.site_id,device:d.id});
 let out=g |> project({site:g.site,device:g.device,copies:count()});
 out |> order_by(asc(out.site),asc(out.device)) |> truncate(110)`,
-  alarms:`let a=from(ic::CURRENT_ALARM);let t=from(ic::TENANT);
+  alarms:`let a=from(ic::CurrentAlarm::SOURCE);let t=from(ic::Tenant::SOURCE);
 let rows=a |> connect(deny_none(ic::ALARM_BELONGS_TO_TENANT),a,t)
  |> filter((t.tenant_id==ic::TenantById("@tenant") && a.alarm_cleared==ic::AlarmCleared::Uncleared && a.resource_kind==ic::ResourceKind::NetworkDevice) |> unwrap_or(False))
  |> project({csn:a.alarm_csn,device:a.main_device_id,moi:a.moi});
  rows |> order_by(asc(rows.csn)) |> truncate(110)`,
-  sites:`let s=from(ic::SITE);let t=from(ic::TENANT);
+  sites:`let s=from(ic::Site::SOURCE);let t=from(ic::Tenant::SOURCE);
 let scoped=s |> connect(deny_none(ic::SITE_BELONGS_TO_TENANT),s,t) |> filter(t.tenant_id==ic::TenantById("@tenant"));
 let g=scoped |> group_by({site:s.site_id});
 let rows=g |> project({site:g.site,copies:count()});
 rows |> order_by(asc(rows.site)) |> truncate(110)`,
-  inventory:`let d=from(ic::NETWORK_DEVICE);let t=from(ic::TENANT);
+  inventory:`let d=from(ic::NetworkDevice::SOURCE);let t=from(ic::Tenant::SOURCE);
 let scoped=d |> connect(deny_none(ic::NETWORK_DEVICE_BELONGS_TO_TENANT),d,t)
  |> filter(t.tenant_id==ic::TenantById("@tenant"));
 let g=scoped |> group_by({device:d.id});
@@ -209,7 +210,12 @@ function checkRelated(b:Backend,source:string,spec:RelatedPlan){
   const keys:Record<string,string>={devices:'site,device',sites:'site',ports:'port,device',parts:'part,device',inventory:'device'};
   for(const name of spec.bindings){
     const r=program.bindings.get(name)?.result;
-    if(r?.maxRows!==110||(name==='alarms'?!r.element.fields?.csn:r.keyColumns?.join(',')!==(spec.score?.keys[name]?.join(',')??keys[name]??'day,site,subject')))
+    const expected=spec.score?.keys[name]??(keys[name]??'day,site,subject').split(',');
+    const identity:Record<string,string>={devices:'device',ports:'port',parts:'part'};
+    // Site can be determined by the full subject identity, including all union keys.
+    const required=Object.hasOwn(identity,name)?[identity[name]]:
+      expected[0]==='site'&&expected[1]==='key0'?expected.slice(1):expected;
+    if(r?.maxRows!==110||(name==='alarms'?!r.element.fields?.csn:!provesGrain(r,expected,required)))
       throw Error('关联输入粒度未证明 '+name);
   }
   return program;

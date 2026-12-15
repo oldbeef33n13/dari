@@ -1,3 +1,5 @@
+import { MAX_RESULT_ROWS } from "@local/dari-core";
+
 // 表格展示件：把「行对象数组」渲染成一段 markdown 表格。
 //
 // 为什么是 markdown：它是**两处都能渲染**的那一种格式——回答里原生显示，报表里走同一套
@@ -5,7 +7,7 @@
 // 绑定值与来源由运行器携带，表格内容用于呈现。
 
 /** 表的上限：超过就明确失败，让调用方先聚合或投影（表是给人看的，不是导出通道）。 */
-export const TABLE_MAX_ROWS = 200;
+export const TABLE_MAX_ROWS = MAX_RESULT_ROWS;
 export const TABLE_MAX_COLUMNS = 12;
 /** 单元格文本上限：超了截断并留 `…`（完整值在来源块的 data 里）。 */
 const CELL_MAX_CHARS = 60;

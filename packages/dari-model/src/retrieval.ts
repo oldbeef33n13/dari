@@ -1,7 +1,7 @@
 import {readReferences} from './reference-contracts.ts';
-import {readAbstractDatasetUnions} from './abstract-dataset-unions.ts';
+import {readUnionSets} from './abstract-dataset-unions.ts';
 import {readRelationPaths} from './relation-paths.ts';
-import { readVirtualSubDatasets } from './virtual-subdatasets.ts';
+import { readSubsets } from './virtual-subdatasets.ts';
 import { collectProgrammedKnowledge, programmedKnowledgeContract } from './programmed-knowledge.ts';
 import { derivePublishedKnowledge } from './published-knowledge.ts';
 import { refPath, type SemanticGraph } from './knowledge-graph.ts';
@@ -64,11 +64,11 @@ export async function buildRetrievalIndex(entry: IndexWorkspace, sha: string, lo
       dataset=>Object.hasOwn(index.knowledge.datasets,dataset));
   }
   if (entry.abstractDatasetUnions !== undefined) {
-    index.knowledge.abstractDatasetUnions = readAbstractDatasetUnions(entry.abstractDatasetUnions,
+    index.knowledge.abstractDatasetUnions = readUnionSets(entry.abstractDatasetUnions,
       dataset=>Object.hasOwn(index.knowledge.datasets,dataset));
   }
   if (entry.virtualSubDatasets !== undefined) {
-    index.knowledge.virtualSubDatasets = readVirtualSubDatasets(entry.virtualSubDatasets,
+    index.knowledge.virtualSubDatasets = readSubsets(entry.virtualSubDatasets,
       dataset=>Object.hasOwn(index.knowledge.datasets,dataset));
   }
   if (entry.relationPaths !== undefined) {

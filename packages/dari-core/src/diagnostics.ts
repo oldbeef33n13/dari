@@ -1,4 +1,4 @@
-import {Fault,type FaultDetails} from './syntax.ts';
+import {Fault,type FaultDetails,type Node} from './syntax.ts';
 
 export type Diagnostic=FaultDetails&{at:number;message:string;stage:'syntax'|'type'|'model'|'runtime';asset?:string;severity?:'error'|'warning'};
 const publicName=(text:string|undefined)=>text?.replace(/@local\/\d+\/([A-Za-z_][A-Za-z_0-9]*)/g,'$1');
@@ -66,4 +66,38 @@ export function modelErrorText(value:unknown):string {
   if(v.error)return modelErrorText(v.error);
  }
  return 'Model query validation failed';
+}
+
+// Lexical names have already been resolved. A failed let poisons only its
+// consumers, so independent siblings can still contribute diagnostics.
+export function checkBindings<T>(block:Node,check:(binding:Node)=>void,report:(error:unknown)=>void,finish:()=>T):T{
+ const failed=new Set<string>();
+ function scan(node:Node,visit:(node:Node)=>void){
+  visit(node);
+  for(const value of Object.values(node)){
+   for(const child of Array.isArray(value)?value:[value]){
+    if(child&&typeof child==='object'&&'k' in child)scan(child as Node,visit);
+   }
+  }
+ }
+ function dependsOnFailure(value:Node){
+  let unavailable=false;
+  if(failed.size)scan(value,node=>{
+   if(node.k==='ref'&&failed.has(node.path[0]))unavailable=true;
+  });
+  return unavailable;
+ }
+ for(const binding of block.bindings){
+  if(!dependsOnFailure(binding.value)){
+   try{check(binding);continue;}
+   catch(error){report(error);}
+  }
+  failed.add(binding.name);
+  scan(binding.value,node=>{if(node.k==='alias')failed.add(node.name);});
+ }
+ if(!failed.size)return finish();
+ if(!dependsOnFailure(block.start)&&!block.steps.some(dependsOnFailure)){
+  try{finish();}catch(error){report(error);}
+ }
+ throw new UpstreamTypeUnavailable();
 }

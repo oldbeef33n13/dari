@@ -1,7 +1,7 @@
 import type {PolymorphicReference} from "./reference-contracts.ts";
-import type { AbstractDatasetUnion as UnionContract, VirtualSubDataset } from '../../dari-core/src/model.ts';
-export type AbstractDatasetUnion = UnionContract & {description?:string};
-export type { VirtualSubDataset };
+import type { UnionSet as UnionContract, Subset } from '../../dari-core/src/model.ts';
+export type UnionSet = UnionContract & {description?:string};
+export type { Subset };
 import { isRecord } from './host.ts';
 import type { KnowledgeNode } from './host.ts';
 
@@ -9,8 +9,8 @@ export interface KnowledgeItem { key: string; names: string[]; doc: string }
 export const graphRoots = ['entities','datasets','dimension_groups','measure_groups','types','relations','tools'] as const;
 export interface SemanticGraph {
   polymorphicReferences?: readonly PolymorphicReference[];
-  virtualSubDatasets?: ReadonlyMap<string, VirtualSubDataset>;
-  abstractDatasetUnions?: ReadonlyMap<string, AbstractDatasetUnion>;
+  virtualSubDatasets?: ReadonlyMap<string, Subset>;
+  abstractDatasetUnions?: ReadonlyMap<string, UnionSet>;
   relationPaths?: readonly import('./relation-paths.ts').RelationPaths[];
   entities?: Record<string, Record<string, unknown>>;
   dimension_groups?: Record<string, Record<string, unknown>>;

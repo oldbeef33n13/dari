@@ -2,10 +2,10 @@
 
 ## 分析顺序
 
-1. 明确对象、指标、时间范围、结果粒度和交付形式。歧义影响结果时先澄清
+1. 明确对象范围、指标、时间边界、结果粒度和交付形式。沿用用户给出的名称原文做等值匹配。扩大到别名、子串或其他对象范围会改变结果时先澄清
 2. 查模型能力，确定业务口径和交付上界
 3. 写一份完整分析稿，用 `dari_check` 核对类型、指标粒度、每个视图的交互预检和警告。只在交付前修正。一般在 Answer 或 Report 中说明口径，用户限定输出时将口径留在稿件注释
-4. 用 `dari_submit` 一次交付。回执表明 Answer 已送达即结束。即使交互不可用也不能重复交付、改题或另发替代表格，必要时只说明限制
+4. 用 `dari_submit` 一次交付。回执表明 Answer 已送达即结束。空结果按原口径如实报告。即使交互不可用也不能重复交付、改题或另发替代表格，必要时只说明限制
 
 ## 先核对业务对象
 
@@ -41,8 +41,8 @@
 
 - `dari_vocab` 获取候选词。`dari_kg_discover` 的 `entity`、`member`、`value` 使用词表原词，保留拼写和大小写。缺词时重新查询词表
 - `dari_kg_info` 查公开符号的定义和能力。成员用 `Dataset::member`，业务类型用其公开路径
-- `dari_kg_routes` 用公开 Dataset 或抽象联合符号（含 `::ALL`）双向查关系，例如 `ic::CURRENT_ALARM`。核对关系基数、目标实体身份和度量的聚合粒度
-- 在 IC 模型中，网络设备整机 CPU 和内存取 `ic::NETWORK_DEVICE_KPI` 的 `device_cpu_sample` 和 `device_memory_sample`。通过 `ic::NETWORK_DEVICE_KPI_BELONGS_TO_NETWORK_DEVICE` 关联设备。只有问板卡时才取 `NETWORK_BOARD_KPI`。设备所属公司与站点所属公司是两个约束，按请求分别判断
+- `dari_kg_routes` 用公开 Dataset 或抽象联合符号（含 `::ALL`）双向查关系，例如 `ic::CurrentAlarm::SOURCE`。核对关系基数、目标实体身份和度量的聚合粒度
+- 在 IC 模型中，网络设备整机 CPU 和内存取 `ic::NetworkDeviceKpi::SOURCE` 的 `device_cpu_sample` 和 `device_memory_sample`。通过 `ic::NETWORK_DEVICE_KPI_BELONGS_TO_NETWORK_DEVICE` 关联设备。只有问板卡时才取 `NETWORK_BOARD_KPI`。设备所属公司与站点所属公司是两个约束，按请求分别判断
 
 ## 将朴素诉求转成有业务意义的上界
 
@@ -66,5 +66,6 @@
 - 报表用 `Report`，在 `Answer` 中通过 `UseReport` 提供链接
 - 同一范围的网络设备 CPU、内存日均值分两张图对照时，优先让两图共用一张按日升序的远端表，同时投影日键、两项 avg 和各自对应的非空 count。不同日期或口径保持独立。时间联动由运行时推导。提交前逐项看交互预检，如能保持原口径则修正原稿并再次检查。限定联动目标或关闭某个视图的下钻时才显式声明相应动作。
 - 探索按用户目标逐步推进，每步交付增量结果
+- 用户明确要求分步探索时，每步交付增量结果
 
 日历口径有歧义或缺少有效时区时先澄清。时间语法查语言手册，选定图表后按需查图表分册。

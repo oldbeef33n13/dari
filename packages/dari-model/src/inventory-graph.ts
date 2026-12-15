@@ -1,3 +1,4 @@
+import {provesGrain} from './grain-proof.ts';
 import {check,present} from '@local/dari-core';
 import type {createIntegration} from './dari-integration.ts';
 
@@ -143,7 +144,7 @@ export function inventoryDirectory(b:Backend){
       for(const [query,keys] of [[plan.devices,'site,device'],[plan.children(),'part,device']]){
         const source='data result='+query+'; answer tree! { Answer [Table(data=result)] };';
         const r=check(source,b.checker,b.options).bindings.get('result')?.result;
-        if(r?.maxRows!==110||r.keyColumns?.join(',')!==keys)throw Error('台账键未证明');
+        if(r?.maxRows!==110||!provesGrain(r,keys.split(','),[keys==='site,device'?'device':'part']))throw Error('台账键未证明');
       }
       paths.push({subject:owner.label,part:part.label,ownerId:owner.dataset,partId:part.dataset,
         route:plan.path.map(s=>({symbol:s.edge.symbol,reverse:s.reverse}))});

@@ -22,7 +22,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
     exec.signal?.throwIfAborted();
     let data=readPoints(index.knowledge,{ids});
     const requests=new Map<string,string>();
-    const publishedTypes=new Map<string,unknown>();
+    const publishedTypes=new Map<string,{kind?:string;label?:string}>();
     if(infoContracts){
       const symbols=data.errors?.filter(error=>error.id.includes('::')&&!error.id.includes('/')&&error.id.split('.').length<=2&&!error.id.endsWith('.'))??[];
       if(symbols.length){
@@ -35,7 +35,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         const locations=await infoContracts(symbols.map(({id})=>{
           const [symbol,member]=id.split('.');
           return {id,kind:'Symbol',symbol,member};
-        }),exec) as Record<string,{knowledgeId?:string;typeContract?:unknown}>;
+        }),exec) as Record<string,{knowledgeId?:string;typeContract?:{kind?:string;label?:string}}>;
         for(const id of ids){
           const location=locations[id]?.knowledgeId;
           if(location)requests.set(id,publicId(location));
@@ -62,10 +62,10 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       });
       const relatedDatasets=new Set<string>();
       for(const item of data.items){
-        if(item.kind==='AbstractDatasetUnion'||item.kind==='UnionTrait'){
+        if(item.kind==='UnionSet'||item.kind==='UnionTrait'){
           for(const id of item.facts.datasets)relatedDatasets.add(id);
         }
-        if(item.kind==='AbstractDatasetUnion'||item.kind==='AbstractDatasetUnionRelation'){
+        if(item.kind==='UnionSet'||item.kind==='UnionSetRelation'){
           for(const relation of item.facts.relations??[]){
             relatedDatasets.add(relation.peer);
             for(const entry of relation.coverage)relatedDatasets.add(entry.dataset);
@@ -87,12 +87,12 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       for(const item of data.items){
         if(Object.hasOwn(contracts,item.id))item.dari=contracts[item.id];
         const datasetSymbol=(id:string)=>(contracts[id] as {dataset?:string}|undefined)?.dataset??id;
-        if(item.kind==='AbstractDatasetUnion'||item.kind==='UnionTrait'){
+        if(item.kind==='UnionSet'||item.kind==='UnionTrait'){
           item.facts.datasetSymbols=item.facts.datasets.map(datasetSymbol);
           if(item.facts.attributes)item.facts.attributeSymbols=Object.fromEntries(
             Object.entries(item.facts.attributes).map(([name,ids])=>[name,(ids as string[]).map(datasetSymbol)]));
         }
-        if(item.kind==='AbstractDatasetUnion'||item.kind==='AbstractDatasetUnionRelation'){
+        if(item.kind==='UnionSet'||item.kind==='UnionSetRelation'){
           for(const relation of item.facts.relations??[]){
             relation.peerSymbol=datasetSymbol(relation.peer);
             for(const coverage of relation.coverage)coverage.symbol=datasetSymbol(coverage.dataset);
@@ -131,11 +131,12 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         return [{...item,...(requests.has(id)?{requestedSymbol:id}:{})}];
       }
       const contract=publishedTypes.get(id);
-      return contract?[{id,kind:'Type',requestedSymbol:id,facts:{},dari:contract}]:[];
+      return contract?[{id,kind:contract.kind??'Type',requestedSymbol:id,facts:{},...(contract.label?{doc:contract.label}:{}),dari:contract}]:[];
     });
     data.errors=ids.flatMap(id=>{
       const error=errors.get(requests.get(id)??id);
-      return error&&!publishedTypes.has(id)?[{...error,id}]:[];
+      if(!error||publishedTypes.has(id))return [];
+      return id.includes('::')?[{id,error:'未找到公开符号 '+id+'，请从 discover 或 info 复制完整符号。'}]:[{...error,id}];
     });
     if(!data.errors.length)delete data.errors;
     return {model:entry.modelHash,data};
@@ -201,7 +202,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
   const fixed: ToolDefinition[] = [
     {
       name: 'dari_kg_discover',
-      description: 'Find Dataset, Dimension, Measure and Value Type using fuzzy entity, member and named value terms. Use only verbatim ASCII English vocabulary returned by dari_vocab. An entity term alone returns a summary. Add member or value terms to find properties. A matching AbstractDatasetUnion lists its members. Dataset results can show row types and virtual subsets. Copy IDs from the results verbatim into dari_kg_info.',
+      description: 'Find Dataset, Dimension, Measure and Value Type using fuzzy entity, member and named value terms. Use only verbatim ASCII English vocabulary returned by dari_vocab. An entity term alone returns a summary. Add member or value terms to find properties. A matching UnionSet lists its members. Dataset results can show row types and virtual subsets. Copy IDs from the results verbatim into dari_kg_info.',
       parameters:{type:'object',properties:{queries:{type:'array',minItems:1,maxItems:12,items:{type:'object',properties:{entity:{type:'string',minLength:1,maxLength:200},member:{type:'array',maxItems:12,items:{type:'string',minLength:1,maxLength:200}},value:{type:'array',maxItems:12,items:{type:'string',minLength:1,maxLength:200}}},required:['entity'],additionalProperties:false}}},required:['queries'],additionalProperties:false},
       output:{schema:OBJECT_OUTPUT,render:renderConcepts},
       async execute(raw,exec){return method('discover',check(raw,['queries']),exec);},
@@ -215,8 +216,8 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
     },
     {
       name:'dari_kg_routes',
-      description:'Find the shortest cycle-free relationship paths between Datasets or published abstract unions (Type::ALL). Copy the exact public Dataset symbols shown by dari_kg_discover or dari_kg_info, for example {from:"ic::CURRENT_ALARM",to:"ic::STORAGE_DEVICE"}. Optional via is an ordered array of public Dataset symbols. Results show the relation symbols, declared direction, cardinality and model guards. Read relevant measure constraints with dari_kg_info and validate the query with dari_check.',
-      parameters:{type:'object',properties:{from:{type:'string',description:'Public source Dataset or union symbol, e.g. ic::CURRENT_ALARM'},to:{type:'string',description:'Public target Dataset or union symbol, e.g. ic::STORAGE_DEVICE'},via:{type:'array',items:{type:'string',description:'Public Dataset symbol'}}},required:['from','to'],additionalProperties:false},
+      description:'Find the shortest cycle-free relationship paths between Datasets or published abstract unions (Type::ALL). Copy the exact public Dataset symbols shown by dari_kg_discover or dari_kg_info, for example {from:"ic::CurrentAlarm::SOURCE",to:"ic::StorageDevice::SOURCE"}. Optional via is an ordered array of public Dataset symbols. Results show the relation symbols, declared direction, cardinality and model guards. Read relevant measure constraints with dari_kg_info and validate the query with dari_check.',
+      parameters:{type:'object',properties:{from:{type:'string',description:'Public source Dataset or union symbol, e.g. ic::CurrentAlarm::SOURCE'},to:{type:'string',description:'Public target Dataset or union symbol, e.g. ic::StorageDevice::SOURCE'},via:{type:'array',items:{type:'string',description:'Public Dataset symbol'}}},required:['from','to'],additionalProperties:false},
       output:{schema:OBJECT_OUTPUT,render:renderRoutes},
       async execute(raw,exec){
         exec.signal?.throwIfAborted();

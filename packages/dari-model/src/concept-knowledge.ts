@@ -156,10 +156,14 @@ export function discoverConcepts(graph:SemanticGraph,args:Record<string,unknown>
   })};
 }
 
-export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof discoverConcepts>;contracts?:Record<string,{dataset?:string;rowType?:string;symbol?:string;type?:string;variants?:string[];castTargets?:string[];capabilities?:MemberCapabilities}>;clocks?:Record<string,string>}){
+export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof discoverConcepts>;contracts?:Record<string,{dataset?:string;parentType?:string;rowType?:string;symbol?:string;type?:string;variants?:string[];castTargets?:string[];observation?:boolean;capabilities?:MemberCapabilities}>;clocks?:Record<string,string>}){
   const classificationLines=new Map<string,Set<string>>();
   const publicMembers=new Map<string,Map<string,DirectoryMember>>();
   const rowTypes=new Map<string,string>();
+  const typeLabels=new Map<string,string>();
+  for(const contract of Object.values(value.contracts??{})){
+    if(contract.dataset&&contract.rowType)typeLabels.set(contract.dataset,contract.parentType?`Subset(${contract.parentType})`:`Dataset(${contract.rowType})`);
+  }
   const casts=new Map<string,Set<string>>();
   const clockLines=new Map<string,string>();
   const groups=new Map<string,Map<string,Map<string,string>>>();
@@ -199,14 +203,14 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
           ...(capabilities.groupable?['可分组']:[]),
           ...(capabilities.orderable?['可排序']:[]),
         ]:undefined;
-        members.set(name,{label:entry.label,kind:entry.kind as DirectoryMember['kind'],symbol:name,type:contract.type,badges});
+        members.set(name,{label:entry.label,...(contract.observation?{observation:true}:{}),kind:entry.kind as DirectoryMember['kind'],symbol:name,type:contract.type,badges});
       }else entries.set(entry.kind+' '+name,contract?.type??entry.type);
     }
   }
   const lines:string[]=[];
   const unions=new Map(value.data.queries.flatMap(query=>query.abstractDatasetUnions.map(union=>[union.id,union] as const)));
   for(const union of unions.values()){
-    lines.push('## '+(union.all??union.id)+' · AbstractDatasetUnion'+(union.rowType?'('+union.rowType+')':''),'',
+    lines.push('## '+(union.all??union.id)+' · UnionSet'+(union.rowType?'('+union.rowType+')':''),'',
       ...(union.description?[union.description]:[]),
       ...(union.relations?.length?['关联筛选 '+union.relations.map(relation=>'`'+relation.symbol+'`').join('、')+'，可用 info 查覆盖范围。']:[]),
       ...union.datasets.map(id=>'- `'+(value.contracts?.[id]?.dataset??id)+'`'),'');
@@ -219,7 +223,7 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
     for(const id of summaryDatasets){
       const contract=value.contracts?.[id];
       const name=contract?.dataset??id;
-      lines.push('- `'+name+'`'+(contract?.rowType?' · Dataset('+contract.rowType+')':''));
+      lines.push('- `'+name+'`'+(typeLabels.has(name)?' · '+typeLabels.get(name):''));
     }
     lines.push('');
   }
@@ -236,7 +240,7 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
         ...[...casts.get(dataset)??[]].map(target=>'- 公共行类型 `'+target+'`，使用 `from_union!` 查询')];
       if(members?.size){
         const rowType=rowTypes.get(dataset);
-        if(rowType)lines.push('## `'+dataset+': Dataset('+rowType+')`','');
+        if(rowType)lines.push('## `'+dataset+': '+typeLabels.get(dataset)+'`','');
         lines.push(...memberDirectory(rowType??dataset,[...members.values()],rowType?3:2,true,notes),'');
       }
       else lines.push('## '+dataset,'',...notes);

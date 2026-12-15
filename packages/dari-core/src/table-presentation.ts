@@ -1,3 +1,4 @@
+import {intentInputs,scanSource} from './model.ts';
 import type {Type} from './compiler.ts';
 import {tableDetail} from './table-detail.ts';
 import type {IntentType,ModelDisplayLabel,QueryExprType} from './model.ts';
@@ -17,21 +18,21 @@ type DisplaySpec = {
 // A simple group_by compiles to a regroup over one projected input. Follow the
 // two output references by name, never the spelling of the final alias.
 export function directDimension(intent:IntentType,field:QueryExprType){
- if(!intent.regroup||intent.pair||intent.branches?.length!==1||field.kind!=='output')return;
+ if(intent.source.kind!=='regroup'||field.kind!=='output')return;
  const [group,project,...tail]=intent.steps;
  if(group?.kind!=='group_by'||group.value.kind!=='record'||project?.kind!=='project'||
     tail.some(step=>!['filter','order_by','take','take_opt'].includes(step.kind)))return;
  const key=group.value.fields[field.name];
  if(key?.kind!=='output')return;
- const [source]=intent.branches;
- if(source.nodes.length!==1||source.pair||source.regroup||source.branches||
+ const [source]=intent.source.inputs;
+ if(source.source.kind!=='scan'||scanSource(source).nodes.length!==1||scanSource(source).pair||
     source.steps.slice(0,-1).some(step=>step.kind!=='filter'))return;
  const select=source.steps.at(-1);
  if(select?.kind!=='project'||select.value.kind!=='record')return;
  const input=select.value.fields[key.name];
  // Excluding a NULL group does not change the identity of any remaining key.
  const member=input?.kind==='call'&&input.name==='deny_none'&&input.args.length===1?input.args[0]:input;
- if(member?.kind==='member'&&member.node===source.root&&member.member.kind==='dimension')return member;
+ if(member?.kind==='member'&&member.node===scanSource(source).root&&member.member.kind==='dimension')return member;
 }
 
 // Only an unambiguous projection may inherit a model's business labels. An alias
@@ -41,14 +42,16 @@ function projected(intent:IntentType|undefined,catalog:readonly ModelDisplayLabe
  const defaults=new Map<string,ModelDisplayLabel>();
  const formats:Record<string,TimeFormat>=Object.assign(Object.create(null),raw.formats);
  const displayFormats:Record<string,DisplayFormat>=Object.create(null);
- if(catalog?.length&&intent&&!intent.pair){
+ if(catalog?.length&&intent&&!(intent.source.kind==='scan'&&intent.source.pair)){
   const projection=intent.steps.findLast(step=>step.kind==='project')?.value;
-  const detail=intent.regroup?tableDetail(intent):undefined;
+  const detail=intent.source.kind==='regroup'?tableDetail(intent):undefined;
   if(projection?.kind==='record')for(const [key,output] of Object.entries(projection.fields)){
    if(!visible(key))continue;
-   const field=detail?detail.origin(output):intent.branches||intent.regroup?directDimension(intent,output):output;
+   const field=detail?detail.origin(output):intent.source.kind!=='scan'?directDimension(intent,output):output;
    if(field?.kind!=='member'&&field?.kind!=='to_datetime_utc')continue;
-   const dataset=(intent.branches?.[0]??intent).nodes[field.node]?.dataset;
+   const origin=intentInputs(intent)?.[0]??intent;
+   if(origin.source.kind!=='scan')continue;
+   const dataset=origin.source.nodes[field.node]?.dataset;
    if(!dataset||dataset.id!==field.member.owner)continue;
    const matches=catalog.filter(item=>item.dataset===dataset.symbol&&item.member===field.member.symbol);
    if(matches.length!==1)continue;

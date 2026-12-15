@@ -78,12 +78,14 @@ export function openUqlReferenceExecutor(database: string): UqlExecutor & {state
     if (text(unit) !== 'SECOND') throw Error('reference executor supports timestampdiff SECOND only');
     return Math.trunc((date(end).getTime() - date(start).getTime()) / 1000);
   });
-  register('timestamp_format', (value, format) => {
+  const formatTimestamp = (value: unknown, format: unknown) => {
     const [ymd, hms] = clock(date(value), value).slice(0, 19).replace('T', ' ').split(' ');
     if (format === '%Y-%m-%d') return ymd;
     if (format === '%H:%i:%s') return hms;
-    throw Error('reference executor supports timestamp_format %Y-%m-%d and %H:%i:%s only');
-  });
+    throw Error('reference executor supports %Y-%m-%d and %H:%i:%s only');
+  };
+  register('timestamp_format', formatTimestamp);
+  register('date_format', formatTimestamp);
   register('time_floor', (value, unit) => {
     if (text(unit) !== 'PT1H') throw Error('reference executor supports time_floor PT1H only');
     return clock(new Date(Math.floor(date(value).getTime() / 3600000) * 3600000), value);

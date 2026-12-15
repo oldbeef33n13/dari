@@ -1,3 +1,5 @@
+import {provesGrain} from './grain-proof.ts';
+import {intentInputs,type IntentType} from '@local/dari-core';
 import {isDeepStrictEqual} from 'node:util';
 import {proveCapability,type SampleFacts} from './capability-model.ts';
 import {check,resolve,encodeIntent,proofTarget,verifyReceipt,present,type Type,type QueryExprType,type QueryOperation} from '@local/dari-core';
@@ -202,10 +204,10 @@ export function checkedDetail(backend:Backend,source:string){
   const program=check(source,checker,backend.options);
   const binding=program.bindings.get('rows');
   const q=binding?.intent;
-  const leaf=q?.branches?.[0];
+  const leaf=intentInputs(q)?.[0];
   const projection=leaf?.steps.find(s=>s.kind==='project');
   const group=q?.steps.find(s=>s.kind==='group_by');
-  if(!q||q.branches?.length!==1||!leaf||leaf.branches||!binding?.parameters||projection?.value.kind!=='record'||group?.kind!=='group_by'||group.value.kind!=='record')
+  if(!q||q.source.kind!=='regroup'||!leaf||intentInputs(leaf)||!binding?.parameters||projection?.value.kind!=='record'||group?.kind!=='group_by'||group.value.kind!=='record')
     throw Error('缺少原始分组');
   const fields=projection.value.fields;
   const original=(key:QueryExprType)=>{
@@ -220,11 +222,12 @@ export function checkedDetail(backend:Backend,source:string){
     predicate:{kind:'binary',left,op,right:{kind:'parameter',index:index++,type:left.member.type}}});
   const ops:QueryOperation[]=[...leaf.steps];
   ops.splice(leaf.steps.indexOf(projection),0,filter(site,'=='),filter(time,'>='),filter(time,'<'));
-  const intent={...q,branches:[{...leaf,steps:ops.map((op,i)=>({...op,id:'step_'+i}))}]};
+  const intent={...q,source:{kind:"regroup" as const,inputs:[{...leaf,steps:ops.map((op,i)=>({...op,id:'step_'+i}))}] as [IntentType]}};
   const encoded=encodeIntent(intent,undefined,checker.supportsLiteralFalse);
   const shape=checker.check_type(intent,encoded);
   verifyReceipt(shape.receipt,proofTarget(intent,checker.contractId,encoded));
-  if(shape.maxRows!==110||shape.keyColumns?.join(',')!=='day,site,subject'||
+  // The equality filter above fixes site. The checker may omit that constant from the unique key.
+  if(shape.maxRows!==110||!provesGrain(shape,['day','site','subject'],['day','subject'])||
      !shape.element.fields?.reading||!binding.result?.element.fields?.reading||
      present(shape.element.fields.reading).modelLogical!==present(binding.result.element.fields.reading).modelLogical)throw Error('明细键或单位不一致');
   return {program,plan:shape.plan};

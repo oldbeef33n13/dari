@@ -4,8 +4,8 @@ import {Fault,type Node} from './syntax.ts';
 // Every path has the same source and endpoint. Only the common outer
 // aggregation consumes their combined rows; the backend proves root identity.
 export function expandRelationPaths(query:Node,model:ModelCheckPort):Node {
-  if(!query.regroup||query.branches?.length!==1||query.steps[0]?.name!=='group_by')return query;
-  const [branch]=query.branches;
+  if(query.input?.kind!=='regroup'||query.steps[0]?.name!=='group_by')return query;
+  const [branch]=query.input.inputs;
   for(const [index,step] of branch.steps.entries()){
     if(step.name!=='connect')continue;
     const [policy,root,peer]=step.args;
@@ -29,7 +29,7 @@ export function expandRelationPaths(query:Node,model:ModelCheckPort):Node {
       steps.splice(index,1,connect(left,root,ref(name)),connect(right,ref(name),peer));
       return {...branch,bindings:[...branch.bindings,binding],steps};
     });
-    return {...query,branches,regroup:branches.length===1};
+    return {...query,input:{kind:branches.length===1?'regroup':'union_all',inputs:branches}};
   }
   return query;
 }

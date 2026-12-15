@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import {dariHost} from '../packages/dari-model/src/dari-host.ts';
+import {DiagnosticFailure} from '../packages/dari-core/src/diagnostics.ts';
 import {check,type Type} from '../packages/dari-core/src/compiler.ts';
 import {resolve} from '../packages/dari-core/src/runtime.ts';
 import {proofTarget,storage,type ModelPort,type DatasetSymbol,type ResultColumn} from '../packages/dari-core/src/model.ts';
@@ -12,7 +14,7 @@ const sample=(id:string,n:number|null=1):SqlRow=>({id,rate:0.12,phase:10,active:
 function fixture(rows:SqlRow[]){
  const trace={calls:0};
  const model:ModelPort={contractId:'remote-boundary/v1',implementationId:'remote-boundary/impl1',datasets:{'demo::Device':dataset},types:{'demo::Phase':phase},
-  check_type(intent,encoded){const step=intent.steps.find(s=>s.kind==='project');assert(step?.kind==='project'&&step.value.kind==='record');const output=Object.fromEntries(Object.entries(step.value.fields).map(([name,value])=>{assert(value.kind==='member');return [name,value.member.type];}));const count=intent.steps.find(s=>s.kind==='take'||s.kind==='take_opt');const maxRows=count?.kind==='take'?count.count:count?.kind==='take_opt'?1:undefined;const columns=Object.entries(output).map(([name,t])=>({name,...storage(t)}));return {element:{kind:'schema',fields:output},maxRows,container:count?.kind==='take_opt'?'option':'table',receipt:proofTarget(intent,model.contractId,encoded),plan:{request:'REMOTE_ONLY',columns,max_rows:maxRows}};},
+  check_type(intent,encoded){const step=intent.steps.find(s=>s.kind==='project');assert(step?.kind==='project'&&step.value.kind==='record');const output=Object.fromEntries(Object.entries(step.value.fields).map(([name,value])=>{assert(value.kind==='member');return [name,value.member.type];}));const count=intent.steps.find(s=>s.kind==='take');const maxRows=count?.count;const columns=Object.entries(output).map(([name,t])=>({name,...storage(t)}));return {element:{kind:'schema',fields:output},maxRows,container:'table',receipt:proofTarget(intent,model.contractId,encoded),plan:{request:'REMOTE_ONLY',columns,max_rows:maxRows}};},
   execute(plan){trace.calls++;const p=plan as {request:string;columns:ResultColumn[];max_rows:number};assert.equal(p.request,'REMOTE_ONLY');return {rows:rows.map(row=>Object.fromEntries(p.columns.map(c=>[c.name,row[c.name]]))),columns:p.columns,max_rows:p.max_rows};}
  };
  const run=(source:string)=>resolve(check(source,model),{},{model});
@@ -60,7 +62,8 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
 {
  const f=fixture(Array.from({length:500},(_,i)=>sample(String(i))));
   assert.throws(()=>check(remote(501)+answer('"unused"'),f.model),/500|bound/);
-  assert.throws(()=>check(remote(500)+answer('Table(data=raw)'),f.model),/Table input data \(raw\).*110[\s\S]*已证明至多 500 行[\s\S]*调整远端节点 raw/);
+  const full=check(remote(500,'id:a.id')+answer('Table(data=raw)'),f.model,{host:dariHost});
+  assert.equal(resolve(full,{},{model:f.model}).values.raw.length,500);
   assert.equal(check(remote(50)+answer('Table(data=raw)'),f.model).bindings.get('raw')?.result?.maxRows,50);
 }
 {
@@ -70,14 +73,14 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
    const result=f.model.execute(...args);result.rows[0].epoch='wrong';return result;
   }};
   assert.throws(()=>resolve(check(source,invalid),{},{model:invalid}),/EpochMillis/);
-  const single=remote(1,'id:a.id').replace('top(1)','take_opt()')+answer('if let Some(row)=raw [UseValue(ref=row.id)] else ["empty"]');assert.match(f.run(single).answer,/a/);
+  const single=remote(1,'id:a.id').replace('top(1)','top(1) |> into_opt()')+answer('if let Some(row)=raw [UseValue(ref=row.id)] else ["empty"]');assert.match(f.run(single).answer,/a/);
 }
 {
  const f=fixture([sample('a')]);
-  const unsupported=remote(3,'id:a.id').replace('top(3)','top(3) |> filter(r.id != "x")')+answer('Table(data=raw)');
+  const unsupported=remote(3,'id:a.id').replace('top(3)','top(3) |> unavailable(r.id != "x")')+answer('Table(data=raw)');
   assert.throws(()=>check(unsupported,f.model),(error:Error)=>{
-   assert.match(error.message,/Unsupported remote query operator filter/);
-   assert.match(error.message,new RegExp('L1:'+ (unsupported.indexOf('filter(')+1) + ' '));
+   assert.match(error.message,/Unsupported model query operation unavailable/);
+   assert.match(error.message,new RegExp('L1:'+ (unsupported.indexOf('unavailable(')+1) + ' '));
    assert.doesNotMatch(error.message,/bound|@block\//);
    return true;
   });
@@ -97,8 +100,9 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
    datasets:[dataset.id,peer.id],members:[dataset,peer].map((node,i)=>({dataset:node.id,fields:[['id','id'],['kind','']],constants:[['kind',i?'demo::Phase::Down':'demo::Phase::Up']]}))}]]);
   const element:Type={kind:'schema',fields:{id:scalar('String')}};
   f.model.check_type=(intent,encoded)=>{
-   assert.equal(intent.branches?.length,2);
-   for(const branch of intent.branches!){
+   assert.equal(intent.source.kind,'union_all');
+   assert.equal(intent.source.inputs.length,2);
+   for(const branch of intent.source.inputs){
     assert.deepEqual(branch.steps.map(s=>s.kind),['cast_as','project']);
     const cast=branch.steps[0];
     assert(cast.kind==='cast_as'&&cast.target===target);
@@ -138,8 +142,9 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
   assert.deepEqual(f.run(dynamic).values.rows,[{id:'A'},{id:'B'}]);
   f.model.check_type=checkUnion;
   f.model.check_type=(intent,encoded)=>{
-   assert.equal(intent.branches?.length,2);
-   for(const [index,branch] of intent.branches!.entries()){
+   assert.equal(intent.source.kind,'union_all');
+   assert.equal(intent.source.inputs.length,2);
+   for(const [index,branch] of intent.source.inputs.entries()){
     assert.deepEqual(branch.steps.map(step=>step.kind),['filter','cast_as','project']);
     const filter=branch.steps[0];
     assert(filter.kind==='filter'&&filter.predicate.kind==='binary'&&filter.predicate.left.kind==='member');
@@ -163,4 +168,29 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
   f.model.castTargets.get(target)!.sources=[dataset.symbol];
   assert.throws(()=>check(filtered,f.model),/Dataset demo::Second cannot align to demo::DeviceBase/);
   f.model.check_type=checkUnion;
+}
+
+{
+ const {model}=fixture([]);
+ function locations(body:string,expressions:string[]){
+  const source=`data raw=query_remote! {${body}};`+answer('Table(data=raw)');
+  assert.throws(()=>check(source,model),(error:unknown)=>{
+   assert(error instanceof DiagnosticFailure);
+   assert.deepEqual(error.diagnostics.map(item=>item.at),expressions.map(expr=>source.indexOf(expr)));
+   return true;
+  });
+ }
+ locations(`let a=from(demo::Device);
+  a |> filter(a.bad_filter == 1) |> project({id:a.bad_field})`,['a.bad_filter','a.bad_field']);
+ locations(`let invalid=from(demo::Invalid).as!(i);
+  from(demo::Unknown).as!(u) |> project({id:u.id})`,['from(demo::Invalid)','from(demo::Unknown)']);
+ locations(`let missing=from(demo::Missing).as!(m);
+  let dependent=missing |> connect(demo::Ignored).as!(child);
+  let other=from(demo::Other).as!(o);
+  other |> project({id:o.id})`,['from(demo::Missing)','from(demo::Other)']);
+ locations(`let a=from(demo::Device); let b=from(demo::Device);
+  let l=a |> project({id:a.bad_left}); let r=b |> project({id:b.bad_right});
+  l |> connect(deny_none(r))`,['a.bad_left','b.bad_right']);
+ locations(`let a=from(demo::Device); let rows=a |> project({id:a.id});
+  rows |> order_by(asc(rows.id)) |> truncate(3) |> project({x:count(),y:avg(rows.id)})`,['count()','avg(rows.id)']);
 }

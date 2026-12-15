@@ -6,8 +6,7 @@ const relation:RelationSymbol={
     fromCardinality:'One',toCardinality:'Many0'
 };
 const intent:IntentType={
-    kind:'query',root:0,
-    nodes:['a','b'].map((id,index)=>({kind:'node',id,index,dataset:{kind:'dataset',id,symbol:'demo::'+id,members:{}}})),
+    source:{kind:'scan',root:0,nodes:['a','b'].map((id,index)=>({kind:'node',id,index,dataset:{kind:'dataset',id,symbol:'demo::'+id,members:{}}}))},
     steps:[
         {id:'filter',kind:'filter',predicate:{kind:'literal',value:'HQ',type:{kind:'scalar',name:'String'}}},
         {id:'exists',kind:'exists',relation,from:0,to:1,predicate:{

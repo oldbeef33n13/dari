@@ -1,3 +1,4 @@
+import {intentInputs,scanSource} from '@local/dari-core';
 import {MAX_RESULT_ROWS,same,type Binding,type IntentType,type Type} from '@local/dari-core';
 
 const identityFields=[
@@ -15,13 +16,12 @@ export function unionPageIntent(binding:Binding,count:number,snapshot=false):Int
  const q=binding?.intent,fields=binding?.result?.element.fields;
  if(!snapshot&&!binding?.includeTotal||binding.pivot||binding.result?.container!=='table'||!fields||
     !Number.isSafeInteger(count)||count<1||count>MAX_RESULT_ROWS||
-    !q||q.pair||q.steps.length<2)return;
+    !q||(q.source.kind==='scan'?scanSource(q).pair:q.source.kind!=='union_all'&&q.source.kind!=='regroup')||q.steps.length<2)return;
  // v4 can keep a single surviving member in a regroup wrapper. Only
  // order_by + take may follow the direct cast and projection, so neither
  // aggregation nor an outer projection can change the member's identity.
- if(q.regroup&&q.branches?.length!==1)return;
- if(q.branches&&(!q.branches.length||q.nodes.length||q.steps.length!==2))return;
- const sources=q.branches??[{...q,steps:q.steps.slice(0,-2)}];
+ if(q.source.kind!=='scan'&&(!q.source.inputs.length||q.steps.length!==2))return;
+ const sources=intentInputs(q)??[{...q,steps:q.steps.slice(0,-2)}];
  const [order,take]=q.steps.slice(-2);
  if(order.kind!=='order_by'||!order.terms.length||take.kind!=='take'||
     order.terms.some(t=>t.value.kind!=='output'||!Object.hasOwn(fields,t.value.name)))return;
@@ -29,13 +29,13 @@ export function unionPageIntent(binding:Binding,count:number,snapshot=false):Int
  if(identityFields.some(({hidden})=>names.some(name=>name.toLowerCase()===hidden)))return;
  const keys=identityFields.map(({member,hidden,type})=>({member,key:names.find(name=>nominal(fields[name],type))??hidden}));
  const seen=new Set<string>(),branches:IntentType[]=[];
- const members=new Set(sources.map(b=>b.nodes[b.root]?.dataset.symbol));
+ const members=new Set(sources.map(b=>b.source.kind==='scan'?b.source.nodes[b.source.root]?.dataset.symbol:undefined));
  // PON role datasets are subsets of PON_DEVICE. A union of both scopes
  // could contain the same (resource_kind, device_id) twice.
- if(members.has('ic::PON_DEVICE')&&(members.has('ic::PON_ONU')||members.has('ic::PON_OLT')))return;
+ if(members.has('ic::PonDevice::SOURCE')&&(members.has('ic::PonDevice::ONU')||members.has('ic::PonDevice::OLT')))return;
  for(const branch of sources){
-  if(branch.nodes.length!==1||branch.root!==0||branch.regroup||branch.pair||branch.branches)return;
-  const data=branch.nodes[0].dataset;
+  if(branch.source.kind!=='scan'||scanSource(branch).nodes.length!==1||scanSource(branch).root!==0||scanSource(branch).pair)return;
+  const data=scanSource(branch).nodes[0].dataset;
   if(seen.has(data.id)||data.identityKeys?.length!==1)return;
   seen.add(data.id);
   const identity=data.members[data.identityKeys[0]];
@@ -56,7 +56,8 @@ export function unionPageIntent(binding:Binding,count:number,snapshot=false):Int
  const terms=[...order.terms],key=keys[0].key;
  if(!terms.some(t=>t.value.kind==='output'&&t.value.name===key))terms.push({direction:'Asc',value:{kind:'output',name:key}});
  const tail:IntentType['steps']=snapshot?[order,take]:[{...order,terms},{...take,count}];
- return q.branches?{...q,branches,steps:tail}:{...q,steps:[...branches[0].steps,...tail]};
+ if(q.source.kind==='regroup')return {...q,source:{kind:'regroup',inputs:[branches[0]]},steps:tail};
+ return q.source.kind==='union_all'?{...q,source:{kind:'union_all',inputs:branches},steps:tail}:{...q,steps:[...branches[0].steps,...tail]};
 }
 
 // Permit exactly the authored schema plus the proven non-null sort keys.
@@ -86,7 +87,7 @@ export function unionKindIndex(shape:Type){
 // Releases only a server-side handle for a directly projected device name.
 // A label, IP or matching alias is never sufficient evidence of identity.
 export function deviceProjection(intent:IntentType,keys:string[]){
- const branches=intent.branches??[intent];
+ const branches=intentInputs(intent)??[intent];
  const project=branches[0]?.steps.find(s=>s.kind==='project');
  if(project?.value.kind!=='record')return;
  const columns=project.value.fields;

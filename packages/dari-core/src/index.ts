@@ -1,11 +1,11 @@
 export {editorFunctions,builtinTypes,contextSelectors,check,analyze,show,same,optional,present,projectionType} from './compiler.ts';
 export type {Type,Program,Binding,CheckOptions,CheckedReference,CheckedInteraction} from './compiler.ts';
-export {resolve,validateClientTimeZone,decodeTableRows,type AnswerChart,type LineSource,type TableSource,type CategorySource} from './runtime.ts';
+export {resolve,queryParameters,DeferredParameter,validateClientTimeZone,decodeTableRows,type AnswerChart,type LineSource,type TableSource,type CategorySource} from './runtime.ts';
 export {categoryFilters,categoryRules,canLinkCategory,type CategoryFilter} from './category-links.ts';
 export {tableDetail} from './table-detail.ts';
 export type {DatabasePort,SqlRow} from './database.ts';
 export type {ModelPort,ModelCheckPort,ModelExecutionPort,DatasetSymbol,MemberSymbol,RelationSymbol,IntentType,CheckedIntent,ModelShape,ProofReceipt,EncodedIntent,RemoteResult,ValueCodec} from './model.ts';
-export {MODEL_ABI_VERSION,encodeIntent,proofTarget,verifyReceipt} from './model.ts';
+export {storage,MODEL_ABI_VERSION,encodeIntent,proofTarget,verifyReceipt} from './model.ts';
 export type {ModelDisplayLabel} from './model.ts';
 export type {HostPort,FigureOutput,LineChartData,TablePreview,TablePreviewOptions} from './host.ts';
 export {DiagnosticFailure,renderDiagnostics} from './diagnostics.ts';
@@ -31,3 +31,4 @@ export {registerCalendarFunctions,calendarBucket} from './calendar.ts';
 export {registerSqliteRegexp} from './database.ts';
 
 export {csvCells} from './csv.ts';
+export {intentInputs,scanSource} from './model.ts';

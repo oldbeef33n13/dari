@@ -13,7 +13,8 @@ export interface VaRuntime {
   ask(caller: AgentLike, key: string, query: string, signal?: AbortSignal, settings?: Settings): Promise<AskResult>;
 }
 export function renderAsk(_args: unknown, value: AskResult | null | undefined): RenderBlock[] {
-  return [{ type: 'text', text: value?.answer ?? '' }];
+  const text = value?.answer ? `模型检索词（仅供知识检索，文本筛选值沿用用户原文）\n\n${value.answer}` : '';
+  return [{ type: 'text', text }];
 }
 function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {

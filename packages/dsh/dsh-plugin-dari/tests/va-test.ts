@@ -28,7 +28,7 @@ function harness(options:any={}){
 test('首次 caller delivery 等待答案，续问复用子会话并返回完整答案',async()=>{
  const h=harness({manual:true}),parent=caller();let returned=false;
  const first=h.runtime.ask(parent,'parent','问题').then(v=>{returned=true;return v});await flush();assert(!returned);assert.equal(h.starts[0].delivery,'caller');
- h.settled(h.starts[0].childId);const a=await first;assert.equal(a.answer,'助手答案');assert.equal(renderAsk({},a)[0].text,'助手答案');
+ h.settled(h.starts[0].childId);const a=await first;assert.equal(a.answer,'助手答案');assert.match(renderAsk({},a)[0].text??'',/模型检索词.*用户原文.*\n\n助手答案$/);
  const second=h.runtime.ask(parent,'parent','续问');await flush();assert.equal(h.sends.length,1);h.settled(a.helper,'completed','续问答案');
  const b=await second;assert.equal(b.helper,a.helper);assert.equal(b.answer,'续问答案');assert.equal(h.starts.length,1);
 });

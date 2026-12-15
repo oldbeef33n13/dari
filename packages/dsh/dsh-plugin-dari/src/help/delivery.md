@@ -25,7 +25,7 @@ UseValue(ref = a.b.c) 只接受直接标量引用，字面量、调用、算术�
 
 用户希望点选柱形、条形或饼图筛选下方明细时，将 `BarChart` 或 `PieChart` 和 `Table` 放在同一份 Answer 中。两份远端查询使用同一数据集、相同筛选条件与参数。分类查询按一个原始维度 `group_by`，直接投影分组键，中文名称用展示知识或 `value_labels`。明细查询投影原字段，按稳定顺序排列，用 `truncate(110)` 保留总数。图表和明细会自动关联，无需为分类图写 `interaction!`。
 
-例如告警分布按 `ic::CURRENT_ALARM` 的 `alarm_severity` 统计数量，明细按告警发生时间倒序。选择「重要」后，明细只显示原查询范围内的重要告警。不同口径、跨表推断、仅取 Top N 的明细不自动联动。用户明确指定的筛选、连接和数量限制优先。
+例如告警分布按 `ic::CurrentAlarm::SOURCE` 的 `alarm_severity` 统计数量，明细按告警发生时间倒序。选择「重要」后，明细只显示原查询范围内的重要告警。不同口径、跨表推断、仅取 Top N 的明细不自动联动。用户明确指定的筛选、连接和数量限制优先。
 
 饼图按级别、柱形图按资源类型时，两张图可以同时筛选同一张明细表。同一维度重新选择会替换旧值。若用户限定联动表格，可用 `PieChart(view="by_level",data=categories,...)`、`Table(view="details",data=page,...)` 和 `interaction! { on categories.level in by_level { filter(target: details.severity); } }`。两个字段须直接来源于同一个分组维度。
 
@@ -33,17 +33,17 @@ UseValue(ref = a.b.c) 只接受直接标量引用，字面量、调用、算术�
 
 ## 从站点告警数查看历史事件
 
-用户问「最近七天哪个站点告警最多」时，IC 可从 `ic::CURRENT_ALARM` 通过 `connect(deny_none(ic::ALARM_SITE_REFERENCE)).as!(s)` 关联站点。需要站点所属租户时再通过 `ic::SITE_BELONGS_TO_TENANT` 关联。先应用时间和业务条件，按 `group_by({site: deny_none(s)})` 分组，只投影站点 ID、站点名称和 `count()`，再排序并取前几名。只按站点名分组会合并同名站点。
+用户问「最近七天哪个站点告警最多」时，IC 可从 `ic::CurrentAlarm::SOURCE` 通过 `connect(deny_none(ic::ALARM_SITE_REFERENCE)).as!(s)` 关联站点。需要站点所属租户时再通过 `ic::SITE_BELONGS_TO_TENANT` 关联。先应用时间和业务条件，按 `group_by({site: deny_none(s)})` 分组，只投影站点 ID、站点名称和 `count()`，再排序并取前几名。只按站点名分组会合并同名站点。
 
 普通柱图用站点名称作类别、计数作数值。排名表显示站点名称和计数。交付时会自动检查能否从柱子和计数查看原范围内的告警，无需写 `interaction!` 或额外生成明细表。点击站点名称进入站点档案，里面的当前告警列表有自己的范围。以交付回执为准，不承诺任意聚合都能下钻。
 
 仅要求站点所属租户时，可以直接从站点关联租户并过滤。若用户指定了多种归属条件，例如允许告警所属或站点所属任一满足，必须保留完整条件。预检无法验证这种历史明细时，不承诺可以点击还原全部历史事件。
 
-若用户指定只关闭某个视图的告警明细，给该组件加 `view="ranking"`，在 `answer` 前写 `interaction! { on rank_rows.n in ranking { drill_down(by: ic::CURRENT_ALARM, mode: off); } }`。这里 `rank_rows` 是该组件的远端表，`n` 是计数列。显式要求按原事件下钻时可省略 `mode: off`。站点档案用名称列的 `open_profile` 单独控制。
+若用户指定只关闭某个视图的告警明细，给该组件加 `view="ranking"`，在 `answer` 前写 `interaction! { on rank_rows.n in ranking { drill_down(by: ic::CurrentAlarm::SOURCE, mode: off); } }`。这里 `rank_rows` 是该组件的远端表，`n` 是计数列。显式要求按原事件下钻时可省略 `mode: off`。站点档案用名称列的 `open_profile` 单独控制。
 
 ## 让 CPU 和内存趋势同步改期
 
-当用户要对照同一范围的网络设备 CPU 和内存使用率，且按有效样本求均值符合要求时，复用一个 `ic::NETWORK_DEVICE_KPI` 查询。按当地完整自然日分组，只投影日键、`avg(k.device_cpu_sample)`、`count(k.device_cpu_sample)`、`avg(k.device_memory_sample)` 和 `count(k.device_memory_sample)`。日键升序排列，行数上限覆盖整个日期范围。用同一张远端表画两张单系列 `LineChart`，各取一个均值列，标题只写指标名称。
+当用户要对照同一范围的网络设备 CPU 和内存使用率，且按有效样本求均值符合要求时，复用一个 `ic::NetworkDeviceKpi::SOURCE` 查询。按当地完整自然日分组，只投影日键、`avg(k.device_cpu_sample)`、`count(k.device_cpu_sample)`、`avg(k.device_memory_sample)` 和 `count(k.device_memory_sample)`。日键升序排列，行数上限覆盖整个日期范围。用同一张远端表画两张单系列 `LineChart`，各取一个均值列，标题只写指标名称。
 
 DSH 会检查两图是否可以同步日期、分别选择日均值或小时均值。初次交付为日均，用户勾选「同步日期」后再一起改期。这一能力无需生成 `interaction!`、`ui_state!` 或 `sample_by`。不同范围、其他统计口径或明确要求首答为小时值时，应保留原需求，不得擅自改成日均。
 
@@ -55,15 +55,15 @@ DSH Web 可从普通稿件推导下钻目标。在 IC 的 SQLite 工作区，设
 
 用户要看全部明细时，单数据集或 `from_union!(ic::DeviceBase, ic::DeviceBase::ALL)` 设备清单按业务字段明确排序后使用 `truncate(110)`，保留总条数。DSH 可在支持稳定排序的明细表上分页和搜索全部命中行。110 行是原文预览上限，不要写成用户只能查看前 110 行。用户明确只要前 N 条时仍使用 `top(N)`。需要在对话中筛选时把图和表直接放入 Answer，仅提供 Report 链接时正文不含这些交互组件。
 
-用户指定目标时，可在 `answer` 前写 `interaction! { on daily.memory { drill_down(by: ic::SITE); } }`。这里 `daily` 是 `LineChart` 引用的远端表，`memory` 是其 `value` 绑定的数值列，按设备查看时用 `ic::NETWORK_DEVICE`。目标必须已出现在原查询的关系链中。检查回执中的警告，不得为启用动作擅自增加关联、删除过滤或修改聚合。首答无需另写明细查询。
+用户指定目标时，可在 `answer` 前写 `interaction! { on daily.memory { drill_down(by: ic::Site::SOURCE); } }`。这里 `daily` 是 `LineChart` 引用的远端表，`memory` 是其 `value` 绑定的数值列，按设备查看时用 `ic::NetworkDevice::SOURCE`。目标必须已出现在原查询的关系链中。检查回执中的警告，不得为启用动作擅自增加关联、删除过滤或修改聚合。首答无需另写明细查询。
 
 ## 指定交互的作用范围
 
-先用 `dari_check` 核对每个视图。站点优先且可独立切换全部设备用 `prefer`，只有设备范围随选中站点缩小时才用 `drill_path`。关闭某张图的下钻也必须写明已有的目标，例如 `on daily.memory in memory_trend { drill_down(by: ic::SITE, mode: off); }`。不改变其他视图的动作。预检只检查结构，最终以实际交付回执为准，不能为消除警告删除用户要求的声明。
+先用 `dari_check` 核对每个视图。站点优先且可独立切换全部设备用 `prefer`，只有设备范围随选中站点缩小时才用 `drill_path`。关闭某张图的下钻也必须写明已有的目标，例如 `on daily.memory in memory_trend { drill_down(by: ic::Site::SOURCE, mode: off); }`。不改变其他视图的动作。预检只检查结构，最终以实际交付回执为准，不能为消除警告删除用户要求的声明。
 
 全量明细在排序前直接投影主表唯一标识，可在 columns 隐藏。补充设备名称时可保留主表，用模型证明至多匹配一行的可选关联。不要对明细二次聚合或中途截断。分类图用原始字段，指定联动范围时仅对需要筛选的目标表写 filter。
 
-同一数据用于多张图时，给目标组件一个唯一的 `view="trend"`，用 `on daily.cpu in trend` 限定本图。默认仅使用指定目标。希望首选站点且保留其他可用分组时写 `drill_down(by: ic::SITE, mode: prefer);`。用户要求先按站点再看网络设备时写 `drill_path(by: [ic::SITE, ic::NETWORK_DEVICE]);`。同一指标、同一范围只写一条下钻规则。用 `mode: off` 关闭该范围的对应动作。不要为基础操作声明交互。
+同一数据用于多张图时，给目标组件一个唯一的 `view="trend"`，用 `on daily.cpu in trend` 限定本图。默认仅使用指定目标。希望首选站点且保留其他可用分组时写 `drill_down(by: ic::Site::SOURCE, mode: prefer);`。用户要求先按站点再看网络设备时写 `drill_path(by: [ic::Site::SOURCE, ic::NetworkDevice::SOURCE]);`。同一指标、同一范围只写一条下钻规则。用 `mode: off` 关闭该范围的对应动作。不要为基础操作声明交互。
 
 告警明细优先投影 `a.alarm_name`、`a.alarm_csn`。展示设备名称时优先使用台账名称或 `a.alarm_source_name`，可同时保留 `a.main_device_id`。管理对象 `a.managed_object_name` 可能是部件，应标注为告警对象。唯一标识可在 `columns` 隐藏。身份核实后，点击告警名称查看这条告警，点击设备名称查看设备档案。两项默认生效。按名称汇总时保留原分组口径。
 
@@ -75,13 +75,13 @@ DSH Web 可从普通稿件推导下钻目标。在 IC 的 SQLite 工作区，设
 interaction! {
     on devices.name in inventory {
         open_profile();
-        navigate(to: ic::SITE, via: ic::DEVICE_BELONGS_TO_SITE);
+        navigate(to: ic::Site::SOURCE, via: ic::DEVICE_BELONGS_TO_SITE);
         action(ic::current_alarms);
     }
 }
 ```
 
-所属租户可用 `navigate(to: ic::TENANT, via: ic::DEVICE_BELONGS_TO_TENANT);`。这些声明只给档案追加已登记的只读内容。当前告警摘要显示总数及最近三条名称。如果要求逐条筛选或浏览明细，请另交付明细表。需要关闭档案时用 `open_profile(mode: off);`。检查提交回执中的可用动作和警告，保留查询原有口径。
+所属租户可用 `navigate(to: ic::Tenant::SOURCE, via: ic::DEVICE_BELONGS_TO_TENANT);`。这些声明只给档案追加已登记的只读内容。当前告警摘要显示总数及最近三条名称。如果要求逐条筛选或浏览明细，请另交付明细表。需要关闭档案时用 `open_profile(mode: off);`。检查提交回执中的可用动作和警告，保留查询原有口径。
 
 ## 报告与回执
 

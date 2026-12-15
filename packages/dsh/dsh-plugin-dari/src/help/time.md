@@ -36,10 +36,13 @@ time_windows({epoch_millis:ctx.now,time_zone:ctx.tz},{unit:TimeUnit::Day,count:3
 data ctx = context! { now: Context::Now, tz: Context::ClientTz };
 data window = do {
     let today = date_of(ctx.now, ctx.tz);
-    let dates = calendar_period(today, CalendarUnit::Week);
-    at_zone(dates, ctx.tz)
+    let dates = calendar_period(today, CalendarUnit::Day);
+    let day = at_zone(dates, ctx.tz);
+    time_range(day.start, ctx.now)
 };
 ```
+
+这里的“今天截至查询时刻”取当地零点到 `ctx.now`。完整自然日的结束端点 `day.end` 是次日零点。
 
 LocalDate("2026-02-01") 表达日期，TimeZone("Asia/Shanghai") 表达固定时区。CalendarUnit 为 Year、Quarter、Month、Week 或 Day；Weekday 为 Monday 到 Sunday，默认 Monday；DateOverflow 为 Reject 或 Clamp，默认 Reject。使用 Type::Variant 枚举符号，不使用字符串单位。
 

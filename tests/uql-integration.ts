@@ -18,7 +18,6 @@ const expectedRejections: Record<string, RegExp> = {
   'r10-zoned-bucket.dari': /UQL does not define region timezone buckets/,
   'r11-in-subnet.dari': /UQL spec does not define binary text collation/,
   'r12-bucket-week.dari': /UQL buckets support hour, day and month units only/,
-  'r13-pivot.dari': /UQL dialect does not support remote pivot/,
   'r14-bucket-quarter.dari': /UQL buckets support hour, day and month units only/,
 };
 const anchor = '2026-11-25T02:44:00.000Z';

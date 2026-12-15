@@ -1,3 +1,4 @@
+import {scanSource} from './model.ts';
 import {present,type Binding} from './compiler.ts';
 import {encodeIntent,type IntentType,type QueryExprType} from './model.ts';
 import {directDimension} from './table-presentation.ts';
@@ -45,7 +46,7 @@ type Input={binding:Binding;parameters?:unknown[];bindings?:ReadonlyMap<string,B
 // lookup may enrich each row, but a required match or predicate on the joined
 // side changes the population and must not be silently discarded.
 function scope(q:IntentType,input:Input,nonNullKey?:string){
- if(q.root!==0||q.branches||q.pair||q.regroup)throw Error('Ambiguous scope');
+ if(q.source.kind!=='scan'||scanSource(q).root!==0||scanSource(q).pair)throw Error('Ambiguous scope');
  const steps=q.steps.filter(s=>{
   if(s.kind==='connect'&&(!s.allowMissing||s.required))throw Error('Required join');
   if(s.kind!=='filter')return false;
@@ -54,9 +55,9 @@ function scope(q:IntentType,input:Input,nonNullKey?:string){
   // A non-null category already implies this exact predicate. Keep all
   // other predicates intact, including null checks on unrelated columns.
   return !(nonNullKey&&e.kind==='call'&&e.name==='is_some'&&e.args.length===1&&
-   e.args[0].kind==='member'&&e.args[0].node===q.root&&e.args[0].member.id===nonNullKey);
+   e.args[0].kind==='member'&&e.args[0].node===scanSource(q).root&&e.args[0].member.id===nonNullKey);
  }).map((s,i)=>({...s,id:'filter_'+i}));
- const encoded=encodeIntent({...q,nodes:[{...q.nodes[0],id:'source'}],steps});
+ const encoded=encodeIntent({...q,source:{...q.source,nodes:[{...scanSource(q).nodes[0],id:'source'}]},steps});
  const values=Array.from(encoded.parameterTypes,([i,type])=>{
   if(encoded.constants.has(i))return [i,scalar(encoded.constants.get(i))];
   if(!input.parameters)return [i,parameter(input.binding.parameters![i],input.bindings)];
@@ -68,7 +69,7 @@ function scope(q:IntentType,input:Input,nonNullKey?:string){
 
 function mapping(source:Input&{column:string},table:Input,targets:string[],nonNull:boolean){
  const q=source.binding.intent,detail=table.binding.intent&&tableDetail(table.binding.intent);
- if(!q||!detail||!table.binding.includeTotal||table.binding.pivot||q.branches?.length!==1)return;
+ if(!q||!detail||!table.binding.includeTotal||table.binding.pivot||q.source.kind!=='regroup')return;
  const [group,projection,...tail]=q.steps;
  if(group?.kind!=='group_by'||group.value.kind!=='record'||Object.keys(group.value.fields).length!==1||
     projection?.kind!=='project'||projection.value.kind!=='record'||tail.some(s=>s.kind!=='order_by'&&s.kind!=='take'))return;
@@ -77,19 +78,19 @@ function mapping(source:Input&{column:string},table:Input,targets:string[],nonNu
  if(!column)return;
  const {member}=column;
  const {leaf,fields,origin}=detail;
- if(!member.capabilities?.filters.includes('Eq')||leaf.nodes[leaf.root]?.dataset.id!==member.owner)return;
+ if(!member.capabilities?.filters.includes('Eq')||scanSource(leaf).nodes[scanSource(leaf).root]?.dataset.id!==member.owner)return;
  for(const target of targets){
   const field=origin(fields[target]);
   const ref=field?.kind==='call'&&field.name==='deny_none'?field.args[0]:field;
-  if(ref?.kind!=='member'||ref.node!==leaf.root||ref.member.id!==member.id)return;
+  if(ref?.kind!=='member'||ref.node!==scanSource(leaf).root||ref.member.id!==member.id)return;
  }
  const nonNullKey=nonNull?member.id:undefined;
  for(const projected of Object.values(detail.source)){
   if(projected.kind!=='call'||projected.name!=='deny_none')continue;
   const ref=projected.args[0];
-  if(ref.kind!=='member'||ref.node!==leaf.root||ref.member.id!==nonNullKey)return;
+  if(ref.kind!=='member'||ref.node!==scanSource(leaf).root||ref.member.id!==nonNullKey)return;
  }
- if(scope(q.branches[0],source,nonNullKey)!==scope(leaf,table,nonNullKey))return;
+ if(scope(q.source.inputs[0],source,nonNullKey)!==scope(leaf,table,nonNullKey))return;
  const type=present(member.type);
  let base=type;
  while(base.kind==='nominal'&&base.inner)base=base.inner;

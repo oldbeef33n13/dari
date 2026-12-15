@@ -9,7 +9,7 @@ assert.match(JSON.stringify(result), /type DegreesCelsius = struct\(Float\)/);
 assert.match(JSON.stringify(result), /unit = °C/);
 
 const union=renderInfo({}, {data:{items:[{
-  kind:'AbstractDatasetUnion',id:'demo::ALL',
+  kind:'UnionSet',id:'demo::ALL',
   facts:{datasets:['a','b','c'],constants:{a:[['kind','X'],['partial','P']],b:[['kind','X']],c:[['kind','Y']]}}
 }]}} as Parameters<typeof renderInfo>[1]);
 assert.match(union[0].text,/成员数据集 3 个，`kind` 有 2 个不同的成员常量值/);

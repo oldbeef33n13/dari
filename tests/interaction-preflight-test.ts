@@ -17,11 +17,11 @@ function dataset(symbol:string,key:string,members:Record<string,Type>){
    capabilities:{projectable:true,groupable:true,orderable:true,filters:['Eq']}
   }]))};
 }
-const kpi=dataset('ic::NETWORK_DEVICE_KPI','device_kpi_res_id',{
+const kpi=dataset('ic::NetworkDeviceKpi::SOURCE','device_kpi_res_id',{
  device_kpi_ts_raw:instant,device_kpi_res_id:str,device_kpi_tenant_id:str,
  device_cpu_sample:rate,device_memory_sample:rate
 });
-const alarm=dataset('ic::CURRENT_ALARM','alarm_csn',{alarm_csn:int,alarm_name:str,alarm_severity:str});
+const alarm=dataset('ic::CurrentAlarm::SOURCE','alarm_csn',{alarm_csn:int,alarm_name:str,alarm_severity:str});
 const model:ModelPort={
  contractId:'fixture',implementationId:'fixture',datasets:{[kpi.symbol]:kpi,[alarm.symbol]:alarm},
  check_type(q,encoded){
@@ -44,7 +44,7 @@ const cpu='first:avg(k.device_cpu_sample)',mem='second:avg(k.device_memory_sampl
 const weights='a:count(k.device_cpu_sample),b:count(k.device_memory_sample)';
 const daily=(source:string,fields:string,to='upper',tenant='private-scope')=>`
 data ${source}=query_remote! {
- let k=from(ic::NETWORK_DEVICE_KPI);
+ let k=from(ic::NetworkDeviceKpi::SOURCE);
  let a=k |> filter(k.device_kpi_ts_raw>=lower && k.device_kpi_ts_raw<${to})
          |> filter(k.device_kpi_tenant_id=="${tenant}");
  let g=a |> group_by({day:calendar_bucket(k.device_kpi_ts_raw,CalendarUnit::Day,zone)});
@@ -78,13 +78,13 @@ assert.equal(interval(shared,'2026-01-01T16:00:01.000Z'),undefined);
 assert.equal(interval(bad),undefined);
 
 const pair=`data counts=query_remote! {
- let a=from(ic::CURRENT_ALARM);
+ let a=from(ic::CurrentAlarm::SOURCE);
  let g=a |> group_by({by:a.alarm_severity});
  let r=g |> project({level:g.by,n:count()});
  r |> order_by(desc(r.n)) |> top(10)
 };
 data events=query_remote! {
- let a=from(ic::CURRENT_ALARM);
+ let a=from(ic::CurrentAlarm::SOURCE);
  let r=a |> project({id:a.alarm_csn,label:a.alarm_name,level:a.alarm_severity});
  r |> order_by(asc(r.id)) |> truncate(10)
 };
@@ -106,7 +106,7 @@ assert.doesNotMatch(scoped,/多张可自动联动|pie → control/);
 const grouped=pair.slice(0,pair.indexOf('data events')).replace('a.alarm_severity','a.alarm_name')+
  'answer tree! {Answer [Table(data=counts)]};';
 assert.match(inspect(grouped),/缺少 alarm_csn/);
-const site=dataset('ic::SITE','site_id',{site_id:str,site_name:str});
+const site=dataset('ic::Site::SOURCE','site_id',{site_id:str,site_name:str});
 model.datasets[site.id]={...site,identityAttributes:['site_name']};
 const ref='ic::ALARM_SITE_REFERENCE';
 model.relations={[ref]:{
@@ -117,7 +117,7 @@ const groupedSites=grouped.replace('let g=a |> group_by({by:a.alarm_name})',
  'let at=a |> connect(deny_none(ic::ALARM_SITE_REFERENCE)).as!(s); let g=at |> group_by({by:s.site_name})');
 assert.match(inspect(groupedSites),/无法核实站点计数对应的历史告警/);
 assert.doesNotMatch(inspect(groupedSites.replace('by:s.site_name','by:a.alarm_name')),/站点计数/);
-const tenant=dataset('ic::TENANT','tenant_id',{tenant_id:str,tenant_name:str});
+const tenant=dataset('ic::Tenant::SOURCE','tenant_id',{tenant_id:str,tenant_name:str});
 model.datasets[tenant.id]=tenant;
 const siteTenant='ic::SITE_BELONGS_TO_TENANT',alarmTenant='ic::ALARM_BELONGS_TO_TENANT';
 for(const [symbol,from] of [[siteTenant,site.id],[alarmTenant,alarm.id]]){
@@ -126,8 +126,8 @@ for(const [symbol,from] of [[siteTenant,site.id],[alarmTenant,alarm.id]]){
 const inSite='exists(ic::SITE_BELONGS_TO_TENANT,s,t,t.tenant_id=="A")';
 const inAlarm='exists(ic::ALARM_BELONGS_TO_TENANT,a,t,t.tenant_id=="A")';
 const rank=(predicate:string)=>`data rank=query_remote! {
- let a=from(ic::CURRENT_ALARM);
- let t=from(ic::TENANT);
+ let a=from(ic::CurrentAlarm::SOURCE);
+ let t=from(ic::Tenant::SOURCE);
  let linked=a |> connect(deny_none(ic::ALARM_SITE_REFERENCE)).as!(s);
  let hit=linked |> filter(${predicate});
  let g=hit |> group_by({site:deny_none(s)});
@@ -140,7 +140,7 @@ for(const guard of [inSite,inAlarm,inSite.replace('tenant_id','tenant_name'),inS
  assert.deepEqual(siteAlarmShape(proof(guard)),{siteKey:'site_id',siteName:'label',count:'n'});
 }
 const off=inspect(rank(inSite).replace('answer tree!',`interaction! {
- on rank.n in ranking { drill_down(by: ic::CURRENT_ALARM, mode: off); }
+ on rank.n in ranking { drill_down(by: ic::CurrentAlarm::SOURCE, mode: off); }
 } answer tree!`));
 assert.match(off,/ranking.n 已关闭下钻/);
 assert.match(off,/bars.n 可检查站点计数的告警明细/);
@@ -148,12 +148,14 @@ assert.equal(siteAlarmShape(proof(inSite.replace('==','!='))),undefined);
 assert.equal(siteAlarmShape(proof('!'+inSite)),undefined);
 for(const fault of ['fanout','wrong relation','wrong key','min count','orphan slot']){
  const source=proof(inAlarm+' || '+inSite);
- const branch=source.intent!.branches![0];
+ assert(source.intent?.source.kind==='regroup');
+ const branch=source.intent.source.inputs[0];
+ assert(branch.source.kind==='scan');
  const guard=branch.steps.find(s=>s.kind==='exists');
  assert(guard?.kind==='exists');
  if(fault==='fanout')guard.relation={...guard.relation,toCardinality:'Many0'};
  if(fault==='wrong relation')guard.relation={...guard.relation,symbol:siteTenant};
- if(fault==='wrong key')branch.nodes[guard.to].dataset={...tenant,identityKeys:['tenant_name']};
+ if(fault==='wrong key')branch.source.nodes[guard.to].dataset={...tenant,identityKeys:['tenant_name']};
  if(fault==='min count')guard.minCount=2;
  if(fault==='orphan slot')branch.steps=branch.steps.filter(s=>s.kind!=='filter');
  assert.equal(siteAlarmShape(source),undefined,fault);

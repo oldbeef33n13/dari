@@ -1,3 +1,4 @@
+import {intentInputs,scanSource} from '@local/dari-core';
 import {Temporal} from '@js-temporal/polyfill';
 import {
  calendarBucket,check,encodeIntent,MAX_PRESENTATION_ROWS,present,proofTarget,verifyReceipt,
@@ -33,7 +34,7 @@ const member=(e:Expr|undefined)=>{
  return m?.kind==='member'?m:undefined;
 };
 const nodeMember=(q:IntentType,node:number,key:string)=>{
- const m=q.nodes[node]?.dataset.members[key];
+ const m=scanSource(q).nodes[node]?.dataset.members[key];
  if(!m)throw Error('Missing device member');
  return {kind:'member' as const,node,member:m};
 };
@@ -44,7 +45,7 @@ export function presentation(type?:Type):number|undefined {
 }
 function projected(q:IntentType){
  const index=q.steps.findIndex(s=>s.kind==='project'),op=q.steps[index];
- if(op?.kind!=='project'||op.value.kind!=='record'||q.pair||
+ if(op?.kind!=='project'||op.value.kind!=='record'||(q.source.kind==='scan'&&scanSource(q).pair)||
     !q.steps.slice(index+1).every(s=>s.kind==='order_by'||s.kind==='take'))return;
  return {before:q.steps.slice(0,index),fields:op.value.fields};
 }
@@ -52,10 +53,10 @@ function projected(q:IntentType){
 // Only an intact group + projection can be collapsed for the drill. In
 // particular an intermediate top(), filter or join would change its population.
 function groupingStage(stage:IntentType){
- if(!stage.regroup||stage.branches?.length!==1||stage.nodes.length||stage.pair)return;
+ if(stage.source.kind!=='regroup')return;
  const projection=projected(stage),group=projection?.before[0];
  if(projection?.before.length!==1||group?.kind!=='group_by'||group.value.kind!=='record')return;
- return {fields:projection.fields,keys:group.value.fields,input:stage.branches[0]};
+ return {fields:projection.fields,keys:group.value.fields,input:stage.source.inputs[0]};
 }
 const lookup=(fields:Fields,expr?:Expr)=>expr?.kind==='output'?fields[expr.name]:undefined;
 function argument(expr:Expr|undefined,name:string){
@@ -65,15 +66,15 @@ function argument(expr:Expr|undefined,name:string){
 // Classify the checked root and its members, never the title or projected aliases.
 type SampleSource={domain:Domain;id:string;tenant:string;time:string;cpu:string;memory:string};
 const sources=new Map<string,SampleSource>([
- ['ic::NETWORK_DEVICE_KPI',{domain:'network',id:'device_kpi_res_id',tenant:'device_kpi_tenant_id',time:'device_kpi_ts_raw',cpu:'device_cpu_sample',memory:'device_memory_sample'}],
- ['ic::STORAGE_DEVICE_KPI',{domain:'storage',id:'res_id',tenant:'tenant_id',time:'ts',cpu:'cpu_usage',memory:'memory_usage'}],
- ['ic::SERVER_KPI',{domain:'server',id:'res_id',tenant:'tenant_id',time:'server_kpi_ts_raw',cpu:'server_cpu_sample',memory:'server_memory_sample'}],
- ['ic::PON_DEVICE_KPI',{domain:'pon',id:'res_id',tenant:'tenant_id',time:'ts',cpu:'cpu_usage',memory:'mem_usage'}],
- ['ic::PON_ONU_KPI',{domain:'pon',id:'res_id',tenant:'tenant_id',time:'onu_kpi_ts',cpu:'cpu_usage',memory:'mem_usage'}]
+ ['ic::NetworkDeviceKpi::SOURCE',{domain:'network',id:'device_kpi_res_id',tenant:'device_kpi_tenant_id',time:'device_kpi_ts_raw',cpu:'device_cpu_sample',memory:'device_memory_sample'}],
+ ['ic::StorageDeviceKpi::SOURCE',{domain:'storage',id:'res_id',tenant:'tenant_id',time:'ts',cpu:'cpu_usage',memory:'memory_usage'}],
+ ['ic::ServerKpi::SOURCE',{domain:'server',id:'res_id',tenant:'tenant_id',time:'server_kpi_ts_raw',cpu:'server_cpu_sample',memory:'server_memory_sample'}],
+ ['ic::PonDeviceKpi::SOURCE',{domain:'pon',id:'res_id',tenant:'tenant_id',time:'ts',cpu:'cpu_usage',memory:'mem_usage'}],
+ ['ic::PonOnuKpi::SOURCE',{domain:'pon',id:'res_id',tenant:'tenant_id',time:'onu_kpi_ts',cpu:'cpu_usage',memory:'mem_usage'}]
 ]);
 const deviceNames=new Map([
- ['ic::NETWORK_DEVICE','device_name'],['ic::STORAGE_DEVICE','name'],['ic::FC_SWITCH','name'],
- ['ic::SERVER_DEVICE','name'],['ic::PON_DEVICE','pon_name'],['ic::PON_ONU','pon_onu_name']
+ ['ic::NetworkDevice::SOURCE','device_name'],['ic::StorageDevice::SOURCE','name'],['ic::FcSwitch::SOURCE','name'],
+ ['ic::ServerDevice::SOURCE','name'],['ic::PonDevice::SOURCE','pon_name'],['ic::PonDevice::ONU','pon_onu_name']
 ]);
 const forwardRelations=new Set([
  'ic::NETWORK_DEVICE_KPI_BELONGS_TO_NETWORK_DEVICE','ic::NETWORK_DEVICE_LOCATED_AT_SITE',
@@ -91,11 +92,11 @@ function metricFor(schema:SampleSource,sample:string):Metric|undefined{
 function grouping(q:IntentType,seriesKey:string,fields:Record<string,Expr|undefined>){
  const series=member(fields[seriesKey]);
  if(!series)return;
- const dataset=q.nodes[series.node].dataset.symbol;
- if(dataset==='ic::NETWORK_DEVICE'&&series.member.symbol==='device_class'){
+ const dataset=scanSource(q).nodes[series.node].dataset.symbol;
+ if(dataset==='ic::NetworkDevice::SOURCE'&&series.member.symbol==='device_class'){
   return {key:seriesKey,column:series};
  }
- const identity=dataset==='ic::SITE'?'site_id':series.node===q.root?'project_id':undefined;
+ const identity=dataset==='ic::Site::SOURCE'?'site_id':series.node===scanSource(q).root?'project_id':undefined;
  if(!identity)return;
  const key=Object.keys(fields).find(k=>{
   const field=member(fields[k]);
@@ -112,24 +113,24 @@ function grouping(q:IntentType,seriesKey:string,fields:Record<string,Expr|undefi
 // edges from the KPI root. A semi/anti-join constrains membership but never
 // contributes a row or a visible identity to the breakdown.
 function sampleScope(q:IntentType,before:QueryOperation[]){
- const joined=new Set([q.root]);
- let device:IntentType['nodes'][number]|undefined,site:number|undefined;
+ const joined=new Set([scanSource(q).root]);
+ let device:ReturnType<typeof scanSource>['nodes'][number]|undefined,site:number|undefined;
  for(const op of before){
   if(op.kind==='filter')continue;
   if(op.kind!=='connect'&&op.kind!=='exists')return;
   const reverse=joined.has(op.to);
   if(reverse===joined.has(op.from))return;
   if(op.kind==='exists')continue;
-  const node=q.nodes[reverse?op.from:op.to];
+  const node=scanSource(q).nodes[reverse?op.from:op.to];
   const cardinality=reverse?op.relation.fromCardinality:op.relation.toCardinality;
   if(!node||op.allowMissing||!(cardinality==='One'||(cardinality==='Optional'&&op.required)))return;
-  const tenant=!reverse&&node.dataset.symbol==='ic::TENANT';
+  const tenant=!reverse&&node.dataset.symbol==='ic::Tenant::SOURCE';
   if(!tenant&&!(reverse?reverseRelations:forwardRelations).has(op.relation.symbol))return;
   joined.add(node.index);
   if(deviceNames.has(node.dataset.symbol)){
    if(device)return;
    device=node;
-  }else if(node.dataset.symbol==='ic::SITE'){
+  }else if(node.dataset.symbol==='ic::Site::SOURCE'){
    if(site!==undefined||!node.dataset.members.site_id||!node.dataset.members.site_name)return;
    site=node.index;
   }
@@ -146,8 +147,8 @@ function recognize(binding:Binding,axes:Axes){
  const perDevice=groupingStage(root.input);
  if(perDevice&&root.input.steps.length!==2)return;
  const q=perDevice?.input??root.input,leaf=projected(q);
- if(!leaf||q.branches||q.steps.length!==leaf.before.length+1)return;
- const dataset=q.nodes[q.root]?.dataset;
+ if(!leaf||intentInputs(q)||q.steps.length!==leaf.before.length+1)return;
+ const dataset=scanSource(q).nodes[scanSource(q).root]?.dataset;
  const schema=sources.get(dataset?.symbol);
  if(!schema)return;
  const {domain}=schema;
@@ -164,7 +165,7 @@ function recognize(binding:Binding,axes:Axes){
   return member(lookup(leaf.fields,argument(lookup(perDevice.fields,input),'avg')));
  };
  const sample=aggregate(root.fields[axes.value],'avg');
- if(!sample||sample.node!==q.root)return;
+ if(!sample||sample.node!==scanSource(q).root)return;
  const metric=metricFor(schema,sample.member.symbol);
  if(!metric)return;
  const countKey=Object.keys(root.fields).find(k=>{
@@ -178,9 +179,9 @@ function recognize(binding:Binding,axes:Axes){
  if(perDevice&&countKey)related.set('有效设备',{key:countKey,unit:'台',multiplier:1});
  for(const [key,field] of Object.entries(root.fields)){
   const average=aggregate(field,'avg'),unique=aggregate(field,'count_distinct');
-  if(unique?.node===q.root&&unique.member.symbol===schema.id)
+  if(unique?.node===scanSource(q).root&&unique.member.symbol===schema.id)
    related.set('去重设备',{key,unit:'台',multiplier:1});
-  if(average?.node!==q.root)continue;
+  if(average?.node!==scanSource(q).root)continue;
   const other=metricFor(schema,average.member.symbol);
   const multiplier=presentation(binding.result?.element.fields?.[key]);
   if(other&&other!==metric&&multiplier&&Number.isFinite(multiplier))
@@ -190,7 +191,7 @@ function recognize(binding:Binding,axes:Axes){
  const groups=Object.values(root.keys).map(fromInput);
  const x=fields[axes.x],dimension=axes.series?grouping(q,axes.series,fields):undefined;
  if((axes.series&&!dimension)||(x?.kind!=='calendar_bucket'&&x?.kind!=='utc_bucket')||
-    x.node!==q.root||x.unit!=='Day'||x.member.symbol!==schema.time||x.conversion)return;
+    x.node!==scanSource(q).root||x.unit!=='Day'||x.member.symbol!==schema.time||x.conversion)return;
  const column=dimension?.column;
  if(groups.some(e=>{
   if(e===x)return false;
@@ -213,10 +214,10 @@ function recognize(binding:Binding,axes:Axes){
    if(groups.includes(expr))continue;
    const key=member(expr);
    if(!key)return;
-   if(key.node===q.root&&key.member.symbol===schema.id||
+   if(key.node===scanSource(q).root&&key.member.symbol===schema.id||
       key.node===device?.index&&device.dataset.identityKeys?.length===1&&device.dataset.identityKeys[0]===key.member.symbol){
     identity=true;
-   }else if(!(key.node===q.root&&key.member.symbol===schema.tenant||
+   }else if(!(key.node===scanSource(q).root&&key.member.symbol===schema.tenant||
               key.node===device?.index&&key.member.symbol===deviceNames.get(device.dataset.symbol)))return;
   }
   if(!identity)return;
@@ -248,9 +249,9 @@ function targetsFor(match:Match,chosen:LineSource['interactions']):Target[]{
  // Only this refinement has a proof for both levels. Do not turn an
  // unsupported path into a request for just the first hop.
  if(chosen.some(i=>i.kind==='drill_path'&&
-    (match.site===undefined||i.path?.length!==2||i.path[0]!=='ic::SITE'||i.path[1]!=='ic::NETWORK_DEVICE')))return [];
+    (match.site===undefined||i.path?.length!==2||i.path[0]!=='ic::Site::SOURCE'||i.path[1]!=='ic::NetworkDevice::SOURCE')))return [];
  const device=match.device?.dataset.symbol;
- const selected=candidates.filter(t=>chosen.every(i=>i.target===(t==='site'?'ic::SITE':device)));
+ const selected=candidates.filter(t=>chosen.every(i=>i.target===(t==='site'?'ic::Site::SOURCE':device)));
  if(selected.length&&chosen.every(i=>i.mode==='prefer'))
   return [...selected,...candidates.filter(t=>!selected.includes(t))];
  return selected;
@@ -268,7 +269,7 @@ export function inspectDrill(binding:Binding,axes:Axes,rules:LineSource['interac
  if(!match){
   const root=binding.intent&&groupingStage(binding.intent);
   const leaf=root&&(groupingStage(root.input)?.input??root.input);
-  if(leaf?.nodes[leaf.root]?.dataset.symbol==='ic::NETWORK_BOARD_KPI')
+  if(leaf?.source.kind==='scan'&&leaf.source.nodes[scanSource(leaf).root]?.dataset.symbol==='ic::NetworkBoardKpi::SOURCE')
    return unavailable('板卡采样不支持设备级日均下钻。请核实需求指定的是板卡还是设备，保持原统计对象。');
   if(root&&!argument(root.fields[axes.value],'avg'))
    return unavailable('当前下钻要求图点为 CPU 或内存日均值。峰值、去重数等指标不能使用均值明细作证。');
@@ -282,7 +283,7 @@ export function inspectDrill(binding:Binding,axes:Axes,rules:LineSource['interac
  }
  if(rules.some(rule=>rule.kind==='drill_path'))
   return unavailable('逐层下钻要求按网络设备类型分日，原查询必须已关联设备和站点，依次展开站点与该站点的设备。');
- if(rules.some(rule=>rule.target==='ic::SITE')&&match.site===undefined)
+ if(rules.some(rule=>rule.target==='ic::Site::SOURCE')&&match.site===undefined)
   return unavailable('按站点下钻要求按网络设备类型分日，原查询须有明确的设备与站点关联。不要为显示入口改变统计范围。');
  return unavailable('下钻目标须与原查询中明确关联的设备或站点一致，同一位置不能有冲突的声明。');
 }
@@ -351,11 +352,11 @@ export function planDeviceDrill({name,binding,parameters,rows,spec,chart,interac
 // display labels participate in the query. An extra group detects a truncated page.
 function detailIntent(match:Match,point:Point,parameters:unknown[],target:Target,parentSite?:DeviceSelection['parentSite']){
  const {q,dimension,x,sample,prefix}=match;
- const k=(key:string)=>nodeMember(q,q.root,key);
+ const k=(key:string)=>nodeMember(q,scanSource(q).root,key);
  const compare=(left:ReturnType<typeof nodeMember>,op:string,value:Key):Expr=>({
   kind:'binary',op,left,right:{kind:'parameter',index:parameters.push(value)-1,type:present(left.member.type)}
  });
- const stamp=nodeMember(q,q.root,x.member.symbol);
+ const stamp=nodeMember(q,scanSource(q).root,x.member.symbol);
  const groupPredicate=():Expr=>{
   if(!dimension||point.group===undefined)throw Error('Missing group');
   const {column}=dimension;
@@ -400,7 +401,7 @@ function detailIntent(match:Match,point:Point,parameters:unknown[],target:Target
   mean:{kind:'call',name:'avg',args:[output('sample')]},
   samples:{kind:'call',name:'count',args:[output('sample')]}
  };
- return {kind:'query' as const,nodes:[],root:0,branches:[leaf],regroup:true,steps:steps([
+ return {source:{kind:'regroup' as const,inputs:[leaf] as [IntentType]},steps:steps([
   {kind:'group_by',value:record(outputs)},
   {kind:'project',value:record({...outputs,...aggregates})},...tail
  ])};

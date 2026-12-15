@@ -70,17 +70,17 @@ const linkOf=(r:Row):Link=>({...named(r),status:typeof r.linkStatus==='number'?r
 function hints(context:TopologyContext){
  const {dari,alarm,device,port,link,links}=context;
  if(alarm)dari.alarm=`data ctx_alarm=query_remote! {
- let a=from(ic::CURRENT_ALARM);
+ let a=from(ic::CurrentAlarm::SOURCE);
  let rows=a |> filter(a.alarm_csn == ${alarm.id}) |> project({csn:a.alarm_csn,alarm:a.alarm_name,device:a.alarm_source_name,moi:a.moi});
  rows |> order_by(asc(rows.csn)) |> top(1)
 };`;
  if(device)dari.device=`data ctx_device=query_remote! {
- let d=from(ic::NETWORK_DEVICE);
+ let d=from(ic::NetworkDevice::SOURCE);
  let rows=d |> filter(d.id == ic::NetworkDeviceById(${JSON.stringify(device.id)})) |> project({id:d.id,device:d.device_name});
  rows |> order_by(asc(rows.id)) |> top(1)
 };`;
  if(port)dari.port=`data ctx_port=query_remote! {
- let p=from(ic::NETWORK_PORT);
+ let p=from(ic::NetworkPort::SOURCE);
  let rows=p |> filter(p.port_id == ic::PortById(${JSON.stringify(port.id)})) |> project({id:p.port_id,port:p.port_name,port_index:p.port_index});
  rows |> order_by(asc(rows.id)) |> top(1)
 };`;
@@ -92,10 +92,10 @@ function hints(context:TopologyContext){
   const localA=links?.filter(item=>item.localSide==='A');
   const peer=(a:string,z:string)=>!localA?.length?a:localA.length===verified.length?z:
    `case_when(l.physical_link_id in [${ids(localA)}],${z},${a})`;
-  const endpoints=link?'a_device:l.physical_link_a_ne_name,a_port:l.a_port_name,z_device:l.physical_link_z_ne_name,z_port:l.physical_link_z_port_name':
-   `peer_device:${peer('l.physical_link_a_ne_name','l.physical_link_z_ne_name')},peer_port:${peer('l.a_port_name','l.physical_link_z_port_name')}`;
+  const endpoints=link?'a_device:l.physical_link_a_ne_name,a_port:l.a_port_name,z_device:l.physical_link_z_ne_name,z_port:l.z_port_name':
+   `peer_device:${peer('l.physical_link_a_ne_name','l.physical_link_z_ne_name')},peer_port:${peer('l.a_port_name','l.z_port_name')}`;
   dari.links=`data ctx_links=query_remote! {
- let l=from(ic::PHYSICAL_LINK);
+ let l=from(ic::PhysicalLink::SOURCE);
  let rows=l |> filter(l.physical_link_id in [${ids(verified)}])
    |> project({id:l.physical_link_id,link:l.physical_link_name,status:l.physical_link_status,${endpoints}});
  rows |> order_by(asc(rows.id)) |> top(${verified.length})

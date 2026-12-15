@@ -1,3 +1,4 @@
+import {scanSource} from '@local/dari-core';
 import {
  check,encodeIntent,proofTarget,verifyReceipt,
  type Binding,type IntentType,type QueryExprType as Expr,type QueryOperation,type RemoteResult
@@ -13,7 +14,7 @@ export function siteAlarmPolicy(interactions:CheckedInteraction[],name:string,fi
  const rules=rulesFor(interactions,name,field,view);
  const [rule]=rules;
  const enabled=!rules.length||rules.length===1&&rule.valid&&rule.kind==='drill_down'&&
-  rule.target==='ic::CURRENT_ALARM'&&rule.mode!=='off';
+  rule.target==='ic::CurrentAlarm::SOURCE'&&rule.mode!=='off';
  return {rules,enabled,declarationAt:enabled?rule?.targetAt:undefined};
 }
 
@@ -33,10 +34,10 @@ function tenantGuards(leaf:IntentType,site:number,scope:IntentType['steps']){
  // Independent exists slots may reuse the same tenant scan alias.
  const slots=new Set<number>();
  for(const [index,guard] of guards.entries()){
-  const {relation,from,to,predicate}=guard,tenant=leaf.nodes[to]?.dataset;
-  const expected=from===site?'ic::SITE_BELONGS_TO_TENANT':from===leaf.root?'ic::ALARM_BELONGS_TO_TENANT':undefined;
-  if(!expected||relation.symbol!==expected||relation.from!==leaf.nodes[from]?.dataset.id||
-     tenant?.symbol!=='ic::TENANT'||relation.to!==tenant.id||tenant.identityKeys?.length!==1||tenant.identityKeys[0]!=='tenant_id'||
+  const {relation,from,to,predicate}=guard,tenant=scanSource(leaf).nodes[to]?.dataset;
+  const expected=from===site?'ic::SITE_BELONGS_TO_TENANT':from===scanSource(leaf).root?'ic::ALARM_BELONGS_TO_TENANT':undefined;
+  if(!expected||relation.symbol!==expected||relation.from!==scanSource(leaf).nodes[from]?.dataset.id||
+     tenant?.symbol!=='ic::Tenant::SOURCE'||relation.to!==tenant.id||tenant.identityKeys?.length!==1||tenant.identityKeys[0]!=='tenant_id'||
      !relation.toIdentityDeterminesJoin||!['One','Optional'].includes(relation.toCardinality)||
      guard.parent!==undefined||guard.minCount!==undefined)return false;
   const raw=predicate.kind==='call'&&predicate.name==='unwrap_or'&&predicate.args.length===2&&
@@ -58,26 +59,27 @@ function tenantGuards(leaf:IntentType,site:number,scope:IntentType['steps']){
 // grouping by a display name, a different measure or an earlier cut is not.
 function recognize(binding:Binding){
  const q=binding?.intent;
- if(!q?.regroup||q.pair||q.nodes.length||q.branches?.length!==1||binding.pivot||binding.result?.container!=='table')return;
+ if(q?.source.kind!=='regroup'||binding.pivot||binding.result?.container!=='table')return;
  const [group,projection,order,limit,...tail]=q.steps;
  if(group?.kind!=='group_by'||group.value.kind!=='record'||projection?.kind!=='project'||projection.value.kind!=='record'||
     order?.kind!=='order_by'||limit?.kind!=='take'||tail.length)return;
- const [leaf]=q.branches;
- const root=leaf.nodes[leaf.root]?.dataset,input=leaf.steps.at(-1);
- if(leaf.pair||leaf.branches||leaf.regroup||root?.symbol!=='ic::CURRENT_ALARM'||root.identityKeys?.length!==1||
+ const [leaf]=q.source.inputs;
+ if(leaf.source.kind!=='scan')return;
+ const root=scanSource(leaf).nodes[scanSource(leaf).root]?.dataset,input=leaf.steps.at(-1);
+ if(scanSource(leaf).pair||root?.symbol!=='ic::CurrentAlarm::SOURCE'||root.identityKeys?.length!==1||
     root.identityKeys[0]!=='alarm_csn'||input?.kind!=='project'||input.value.kind!=='record')return;
  const scope=leaf.steps.slice(0,-1);
  if(scope.some(s=>s.kind!=='filter'&&s.kind!=='connect'&&s.kind!=='exists'))return;
  const joins=scope.filter(s=>s.kind==='connect');
  const [reference,tenant]=joins;
- if(joins.length>2||!reference?.required||reference.from!==leaf.root||reference.relation.symbol!=='ic::ALARM_SITE_REFERENCE'||
+ if(joins.length>2||!reference?.required||reference.from!==scanSource(leaf).root||reference.relation.symbol!=='ic::ALARM_SITE_REFERENCE'||
     tenant&&(tenant.from!==reference.to||tenant.relation.symbol!=='ic::SITE_BELONGS_TO_TENANT'))return;
  for(const {relation,from,to} of joins){
-  if(relation.from!==leaf.nodes[from]?.dataset.id||relation.to!==leaf.nodes[to]?.dataset.id||
+  if(relation.from!==scanSource(leaf).nodes[from]?.dataset.id||relation.to!==scanSource(leaf).nodes[to]?.dataset.id||
      !['One','Optional'].includes(relation.toCardinality)||!relation.toIdentityDeterminesJoin)return;
  }
- const site=leaf.nodes[reference.to].dataset;
- if(site.symbol!=='ic::SITE'||site.identityKeys?.length!==1||site.identityKeys[0]!=='site_id'||
+ const site=scanSource(leaf).nodes[reference.to].dataset;
+ if(site.symbol!=='ic::Site::SOURCE'||site.identityKeys?.length!==1||site.identityKeys[0]!=='site_id'||
     !site.members.site_id?.capabilities?.filters.includes('Eq')||!tenantGuards(leaf,reference.to,scope))return;
  const keys=group.value.fields,fields=projection.value.fields;
  if(Object.keys(keys).length!==2||Object.keys(fields).length!==3)return;
@@ -109,13 +111,13 @@ export function siteAlarmDrill(backend:Backend,a:SiteAlarmAddress,prepare:boolea
  if(!match||!Array.isArray(a.parameters)||a.parameters.length!==(binding.parameters?.length??0))
   throw Error('Site alarm source changed');
  const {leaf,scope,site}=match;
- const member=(node:number,key:string):Expr=>({kind:'member',node,member:leaf.nodes[node].dataset.members[key]});
- const siteKey=member(site,'site_id'),csn=member(leaf.root,'alarm_csn'),at=member(leaf.root,'alarm_occur_utc_raw');
+ const member=(node:number,key:string):Expr=>({kind:'member',node,member:scanSource(leaf).nodes[node].dataset.members[key]});
+ const siteKey=member(site,'site_id'),csn=member(scanSource(leaf).root,'alarm_csn'),at=member(scanSource(leaf).root,'alarm_occur_utc_raw');
  const parameters=[...a.parameters,a.id];
  // Keep every checked predicate and join before the group. Ranking and
  // truncation selected the site, never a subset of the site's alarm rows.
  const filter:QueryOperation={kind:'filter',predicate:{kind:'binary',op:'==',left:siteKey,
-  right:{kind:'parameter',index:a.parameters.length,type:leaf.nodes[site].dataset.members.site_id.type}}};
+  right:{kind:'parameter',index:a.parameters.length,type:scanSource(leaf).nodes[site].dataset.members.site_id.type}}};
  function prove(fields:Record<string,Expr>,...tail:QueryOperation[]){
   const project:QueryOperation={kind:'project',value:{kind:'record',fields}};
   const steps=[...scope,filter,project,...tail].map((step,i)=>({...step,id:'step_'+i}));
@@ -127,7 +129,7 @@ export function siteAlarmDrill(backend:Backend,a:SiteAlarmAddress,prepare:boolea
   if(shape.container!=='table'||shape.pivot)throw Error('Unexpected site alarm result');
   return shape;
  }
- const detail=prove({csn,name:member(leaf.root,'alarm_name'),at},
+ const detail=prove({csn,name:member(scanSource(leaf).root,'alarm_name'),at},
   {kind:'order_by',terms:[{value:at,direction:'Desc'},{value:csn,direction:'Desc'}]},
   {kind:'take',count:pageSize});
  const unique=prove({csn},{kind:'count_distinct',column:'csn'});

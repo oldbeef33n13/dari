@@ -5,6 +5,7 @@ import { guidedTools } from '../src/guided-tools.ts';
 import type { Knowledge, WorkspaceEntry } from '@local/dari-model';
 import type { ToolDefinition } from '@local/dari-model';
 import { infoContracts } from '../../../dari-model/src/dari-info-contract.ts';
+import { readUnionSets } from '../../../dari-model/src/abstract-dataset-unions.ts';
 
 const graph = {entities:{e:{identity:'types/Id',referenced_by:{datasets:['datasets/d']}}},datasets:{d:{grain:['id'],clock:'ts',dimensions:{id:{type:'Int',referenced_by:['x']}},measures:{n:{unit:'count'}},referenced_by:['x']}},relations:{r:{from_dataset:'datasets/d',to_dataset:'datasets/d',cardinality:{from:'Many',to:'One'},key:{from:'id',to:'id'},guard:null,referenced_by:['x']}},types:{Id:{values:{secret:{}}}},items:[{key:'datasets/d',doc:'Data',names:['Dataset label','vocabulary-secret']}],tools:{pluginSecret:{}}};
 const original = JSON.stringify(graph);
@@ -33,6 +34,17 @@ const ordinaryDataset=await boundInfo.execute({ids:['demo::D']} as never,{});
 assert.deepEqual(ordinaryDataset,JSON.parse(JSON.stringify(ordinaryDataset)));
 const route=(from:string,to:string,via?:string[])=>routes.execute({from,to,...(via?{via}:{})} as never,{});
 const routeValue=await route('demo::D','demo::D',['demo::D']);
+const unions = readUnionSets([
+ {id:'demo::Base::ALL', all:'demo::Base::ALL', rowType:'demo::Base', names:['base'], datasets:['d']},
+ {id:'demo::Base::SUBSET', rowType:'demo::Base', names:['base'], datasets:['d'], members:[{dataset:'d', fields:[]}]},
+ {id:'demo::Other', names:['other'], datasets:['d']}
+], id => id === 'd');
+Object.assign(graph, {abstractDatasetUnions:unions});
+const discovery = await call('dari_kg_discover', {queries:[{entity:'base'},{entity:'other'}]});
+// structuredClone normalizes null-prototype dictionaries while preserving undefined.
+assert.deepEqual(structuredClone(discovery), JSON.parse(JSON.stringify(discovery)));
+assert.deepEqual((discovery as any).data.queries.map((q:any) => q.abstractDatasetUnions.map((u:any) => u.id)),
+ [['demo::Base::ALL','demo::Base::SUBSET'],['demo::Other']]);
 Object.assign(graph,{abstractDatasetUnions:new Map([['demo::Base::ALL',{
  id:'demo::Base::ALL',all:'demo::Base::ALL',rowType:'demo::Base',datasets:['d'],names:[],
  relations:[{symbol:'demo::OWNER',peer:'d',members:[]}]
@@ -51,6 +63,7 @@ for(const [from,to,via,code] of [
  ['demo::D','demo::D',['datasets/d'],'route-invalid-symbol'],
 ] as const){
  const receipt=await route(from,to,via&&[...via]) as {ok:boolean;error:{code:string}};
+ assert.deepEqual(receipt, JSON.parse(JSON.stringify(receipt)));
  assert.equal(receipt.ok,false);
  assert.equal(receipt.error.code,code);
 }
@@ -80,3 +93,26 @@ try {
  assert.equal(check.output.render({} as never,receipt as never).map(b=>b.text??'').join(''),receipt.text);
 } finally {disposers.reverse().forEach(d=>d());}
 console.log('Public knowledge tools: exact surface, domain boundaries, search/routes/info and full result rendering passed');
+
+// An enum or abstract field can be published without a physical knowledge node.
+const sourceType={kind:'nominal' as const,name:'types/Kind',displayName:'demo::Kind',codec:{variants:['Switch']}};
+const publicModel={
+ contractId:'scope',implementationId:'scope',check_type(){throw Error('unused');},
+ types:{'demo::Kind':sourceType,'demo::Category':{...sourceType,name:'types/Category',displayName:'demo::Category',codec:{variants:['NetworkSwitch']}}},
+ datasets:{'demo::Device::SOURCE':{id:'d',symbol:'demo::Device::SOURCE',rowType:'demo::Device',kind:'dataset',members:{
+   kind:{kind:'dimension',id:'kind',owner:'d',symbol:'kind',type:sourceType,variantSourceCounts:{Switch:2}}
+ }}},
+ castTargets:new Map([['demo::Base',{sources:['demo::Device::SOURCE'],dimensions:[{name:'category',type_name:'Option(demo::Category)'}],measures:[]}]]),
+ abstractDatasetUnions:readUnionSets([{id:'demo::Base::ALL',all:'demo::Base::ALL',rowType:'demo::Base',names:['base'],datasets:['d'],members:[
+   {dataset:'d',fields:[['category','kind']],variants:[['category',[['Switch','NetworkSwitch']]]]}
+ ]}],()=>true)
+};
+const publicTool=guidedTools([],knowledge,createManuals(),async points=>infoContracts(publicModel as any,points)).find(t=>t.name==='dari_kg_info')!;
+const ids=['demo::Base::category','demo::Kind::Switch','demo::Category::NetworkSwitch'];
+const cards=await publicTool.execute({ids} as never,{});
+assert.deepEqual(cards,JSON.parse(JSON.stringify(cards)));
+const rendered=JSON.stringify(publicTool.output.render({ids} as never,cards as never));
+assert.match(rendered,/已归一化 2 个来源值/);
+assert.match(rendered,/demo::Device::kind/);
+assert.match(rendered,/对应 `demo::Base::category` 的 `demo::Category::NetworkSwitch`/);
+assert.doesNotMatch(rendered,/读取失败/);

@@ -1,4 +1,4 @@
-import {analyze,show,editorFunctions,type Program,type Type,type Node, type CheckOptions} from '@local/dari-core';
+import {analyze,show,editorFunctions,type Program,type Node,type Type,type DatasetSymbol,type ModelCheckPort, type CheckOptions} from '@local/dari-core';
 import {builtinTypes,contextSelectors,builtinComponents,commonAttributes,tokenize,Fault,type Token} from '@local/dari-core';
 import type {Integration} from '../integration.ts';
 import {offsetAt,positionAt,rangeAt,type Position} from './protocol.ts';
@@ -6,6 +6,14 @@ import {formatType,renderDataHover,renderHover,renderTypeHover,trimText,type Hov
 
 type Entry={name:string;at:number;end:number;visible:number;scope:number;scopeEnd:number;kind:string};
 type Document={uri:string;text:string;version:number;program?:Program;entries:Entry[]};
+function datasetType(model:ModelCheckPort,dataset:DatasetSymbol){
+ const subset=model.virtualSubDatasets?.get(dataset.id);
+ if(subset){
+  const parent=Object.values(model.datasets).find(d=>d.id===subset.parent);
+  return parent?.rowType?'Subset('+parent.rowType+')':'Subset';
+ }
+ return dataset.rowType?'Dataset('+dataset.rowType+')':'Dataset';
+}
 const keywords=['data','type','report','answer','let','query_remote!','tree!','context!','interaction!','do','if','else','Some','None','True','False'];
 const typeConstructors:Record<string,string>={Schema:'Schema({field: Type, ...})：具名记录类型',Table:'Table(Schema({...}))：表类型',Option:'Option(T)：可空标量或可选行类型'};
 const components=Object.keys(builtinComponents);
@@ -186,7 +194,7 @@ export class LanguageServer {
    if(!type&&Object.hasOwn(typeConstructors,word.name))return reply({signature:word.name,description:typeConstructors[word.name]});
    const union=model?.abstractDatasetUnions?.get(word.name)??[...model?.abstractDatasetUnions?.values()??[]].find(item=>item.all===word.name);
    if(union)return reply({
-    signature:word.name===union.all?'from_union!('+union.rowType+', '+union.all+')':union.rowType?union.id+': AbstractDatasetUnion('+union.rowType+')':'AbstractDatasetUnion '+union.id,
+    signature:word.name===union.all?'from_union!('+union.rowType+', '+union.all+')':union.rowType?union.id+': UnionSet('+union.rowType+')':'UnionSet '+union.id,
     details:union.datasets.map(id=>Object.values(model!.datasets).find(member=>member.id===id)?.symbol??id)
    });
    for(const scope of model?.abstractDatasetUnions?.values()??[]){
@@ -195,7 +203,7 @@ export class LanguageServer {
    }
    const cast=model?.castTargets?.get(word.name);
    if(cast)return reply({signature:'from_union!('+word.name+', [Dataset, ...])',details:cast.dimensions.map(d=>'`'+d.name+'`：`'+d.type_name+'`')});
-   if(dataset)return reply({signature:dataset.rowType?dataset.symbol+': Dataset('+dataset.rowType+')':'Dataset '+dataset.symbol,details:Object.entries(dataset.members).map(([name,m])=>'`'+name+'`：`'+formatType(m.type)+'`')});
+   if(dataset)return reply({signature:dataset.symbol+': '+datasetType(model!,dataset),details:Object.entries(dataset.members).map(([name,m])=>'`'+name+'`：`'+formatType(m.type)+'`')});
    return null;
   }
   if(method==='textDocument/definition'){
@@ -234,11 +242,11 @@ export class LanguageServer {
   keywords.forEach(name=>add(name,14));[...editorFunctions,...Object.keys(this.integration.options?.host?.functions??{})].forEach(name=>add(name,3));Object.keys(typeConstructors).forEach(name=>add(name,7));
   [...components,...this.integration.options?.host?.components??[]].forEach(name=>add(name,7));
   visible(doc,at).forEach(e=>add(e.name,e.kind==='type'?7:6,typeOf(doc,e.name,at)?show(typeOf(doc,e.name,at)!):e.kind));
-  Object.values(model?.datasets??{}).forEach(dataset=>add(dataset.symbol,6,dataset.rowType?'Dataset('+dataset.rowType+')':'Dataset'));
+  Object.values(model?.datasets??{}).forEach(dataset=>add(dataset.symbol,6,datasetType(model!,dataset)));
   for(const union of model?.abstractDatasetUnions?.values()??[]){
    for(const member of union.members??[])for(const [symbol,field] of member.traits??[])add(symbol,7,'count(d.'+field+')');
-   if(union.all)add(union.all,6,'Dataset 成员清单');
-   if(union.members)add(union.id,6,union.rowType?'AbstractDatasetUnion('+union.rowType+')':'AbstractDatasetUnion');
+   if(union.all)add(union.all,6,union.rowType?'UnionSet('+union.rowType+')':'UnionSet');
+   if(union.members)add(union.id,6,union.rowType?'UnionSet('+union.rowType+')':'UnionSet');
   }
   for(const name of model?.castTargets?.keys()??[])add(name,7,'from_union!');
   Object.keys(model?.relations??{}).forEach(name=>add(name,6,'Relation'));

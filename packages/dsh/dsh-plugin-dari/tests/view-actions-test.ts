@@ -14,7 +14,7 @@ const compare=(op:string,index:number)=>({kind:'binary',op,left:{kind:'member',n
 const predicate={kind:'binary',op:'&&',left:compare('>=',2),right:compare('<',3)};
 const steps=[{kind:'filter',predicate},{kind:'project',value:{kind:'record',fields:{day:bucket}}}];
 const parameters=['tenant','America/New_York','2026-03-08T05:00:00Z','2026-03-09T04:00:00Z'];
-const line={name:'daily',parameters,binding:{result:{maxRows:100},intent:{regroup:true,branches:[{steps}]}}} as unknown as LineSource;
+const line={name:'daily',parameters,binding:{result:{maxRows:100},intent:{source:{kind:'regroup',inputs:[{source:{kind:'scan',nodes:[],root:0},steps}]}}}} as unknown as LineSource;
 const range=dateRange(line)!;
 assert.equal(range.from,'2026-03-08');
 assert.equal(range.to,range.from);

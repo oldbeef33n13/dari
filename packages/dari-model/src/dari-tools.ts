@@ -193,7 +193,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
  const analysisParameters=canPlan?{type:'object',properties:{...pathParameters.properties,
   plan_ref:{type:'string',description:'Current session reference issued by dari_capability. Check before submit.'}},additionalProperties:false}:pathParameters;
  const tools:ToolDefinition[]=[...(['check','resolve'] as const).map(method=>({
-  name:'dari_'+(method==='resolve'?'submit':method),description:pathUsage+(canPlan?' Or pass only plan_ref from dari_capability.':'')+' '+(method==='check'?'Check the complete .dari file without reading business rows. Uses external model type proof for query_remote! and internal proof for tree!.':'Check and execute a .dari file, publish its artifacts and deliver the unique Answer as a visible conversation message. Do not repeat the delivered Answer. The tool receipt includes displayed chart/table/value data for analysis. If delivery is unavailable, forward the returned Answer verbatim; add observations separately.'),
+  name:'dari_'+(method==='resolve'?'submit':method),description:pathUsage+(canPlan?' Or pass only plan_ref from dari_capability.':'')+' '+(method==='check'?'Check the complete .dari file without reading business rows. Uses external model type proof for query_remote! and internal proof for tree!.':'Check and execute a .dari file, publish its artifacts and deliver the unique Answer as a visible conversation message. 成功即完成本次交付，空结果同样有效。Do not repeat the delivered Answer. The tool receipt includes displayed chart/table/value data for analysis. If delivery is unavailable, forward the returned Answer verbatim; add observations separately.'),
   parameters:analysisParameters,output,
   async execute(args:{src_path?:string;plan_ref?:string},exec:ToolExec){
    if(Object.keys(args).length!==1||!(typeof args.src_path==='string'||canPlan&&typeof args.plan_ref==='string'))
@@ -534,7 +534,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
     notices.push(renderDiagnostics(request.source,[{at,stage:'runtime',severity:'warning',message}],'Warnings'));
    const messageId=deliveryId;agent.inject({id:messageId,role:'user',source:sourceMessage,content:[{type:'text',text:'Answer delivered: '+deliveryId}]});
    ticket?.delivered?.(messageId);
-   return {text:['Succeed\n-------\n- answer message: '+messageId+'\nThe Answer is delivered; do not repeat it. 本轮已经对用户可见。即使有警告也不要改稿重交，只说明实际限制。Use the following displayed data for observations; HTML/SVG reading is unnecessary.',...notices,result.dataDocument].join('\n\n')};
+   return {text:['Succeed\n-------\n- answer message: '+messageId+'\nThe Answer is delivered; do not repeat it. 本轮已经对用户可见。本次交付已完成，空结果同样有效。请勿改稿或追加核查。即使有警告也不要改稿重交，只说明实际限制。Use the following displayed data for observations; HTML/SVG reading is unnecessary.',...notices,result.dataDocument].join('\n\n')};
    }finally{ticket?.release?.();}
   }
  })),{

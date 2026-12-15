@@ -1,3 +1,4 @@
+import {intentInputs,scanSource} from '@local/dari-core';
 import {canLinkCategory,categoryRules,encodeIntent,tableDetail,type Binding,type CheckedInteraction,type Node,type Program} from '@local/dari-core';
 import {inspectDrill,rulesFor} from './device-query.ts';
 import {canPage} from './table-page.ts';
@@ -59,14 +60,14 @@ function adviseTrends(daily:Daily[],p:Program,notes:Set<string>){
 }
 
 function siteCountGap(b:Binding){
- const q=b.intent,source=q?.branches?.[0];
- if(!q?.regroup||!source||source.nodes[source.root]?.dataset.symbol!=='ic::CURRENT_ALARM')return;
+ const q=b.intent,source=intentInputs(q)?.[0];
+ if(q?.source.kind!=='regroup'||source?.source.kind!=='scan'||scanSource(source).nodes[scanSource(source).root]?.dataset.symbol!=='ic::CurrentAlarm::SOURCE')return;
  const group=q.steps[0],input=source.steps.at(-1);
  if(group?.kind!=='group_by'||group.value.kind!=='record'||input?.kind!=='project'||input.value.kind!=='record')return;
  const fields=input.value.fields;
  if(!Object.values(group.value.fields).some(key=>{
   const e=key.kind==='output'&&fields[key.name];
-  return e&&e.kind==='member'&&source.nodes[e.node]?.dataset.symbol==='ic::SITE';
+  return e&&e.kind==='member'&&scanSource(source).nodes[e.node]?.dataset.symbol==='ic::Site::SOURCE';
  }))return;
  const project=q.steps.find(s=>s.kind==='project');
  if(project?.value.kind!=='record'||!Object.values(project.value.fields).some(e=>e.kind==='call'&&e.name==='count'))return;
@@ -88,11 +89,11 @@ export function preflightInteractions(p:Program):string{
   record(rules);
   const prefix=label(f)+'.'+count+' ';
   notes.add(prefix+(enabled?'可检查站点计数的告警明细，沿用原查询范围（'+(rules.length?'显式':'自动')+'）。':
-   rules.some(r=>r.mode==='off')?'已关闭下钻。':'站点计数仅支持下钻到 ic::CURRENT_ALARM，请核对声明。'));
+   rules.some(r=>r.mode==='off')?'已关闭下钻。':'站点计数仅支持下钻到 ic::CurrentAlarm::SOURCE，请核对声明。'));
  }
  const matches=(f:typeof figures[number])=>p.interactions.filter(r=>r.valid&&r.source===f.source&&(!r.view||r.view===f.view));
  const board=(q:NonNullable<Binding['intent']>):boolean=>
-  q.nodes.some(n=>n.dataset.symbol==='ic::NETWORK_BOARD_KPI')||!!q.branches?.some(board);
+  q.source.kind==='scan'&&scanSource(q).nodes.some(n=>n.dataset.symbol==='ic::NetworkBoardKpi::SOURCE')||!!intentInputs(q)?.some(board);
  for(const [name,b] of p.bindings){
   // The SQLite adapter can emit an unquoted projection alias. Flag collisions
   // before the execution step, without reading a business row or changing SQL.
@@ -100,7 +101,7 @@ export function preflightInteractions(p:Program):string{
    if(/^(index|select|table|where|group|order|join|limit|distinct|union|having|from|as|into|values|default|constraint)$/i.test(key))
     notes.add(name+'.'+key+' 与 SQLite 关键字冲突，可能无法执行。请用业务含义明确的投影别名（如 port_index），同步更新引用，再检查。');
   }
-  if(!b.internal&&b.intent&&board(b.intent))notes.add('核对 '+name+' 的对象粒度：NETWORK_BOARD_KPI 是板卡采样。若问网络设备本身，请查 ic::NETWORK_DEVICE_KPI 的 device_cpu_sample / device_memory_sample，不能用板卡样本代替。');
+  if(!b.internal&&b.intent&&board(b.intent))notes.add('核对 '+name+' 的对象粒度：NETWORK_BOARD_KPI 是板卡采样。若问网络设备本身，请查 ic::NetworkDeviceKpi::SOURCE 的 device_cpu_sample / device_memory_sample，不能用板卡样本代替。');
  }
  for(const f of tables){
   const b=p.bindings.get(f.source);
@@ -164,7 +165,7 @@ export function preflightInteractions(p:Program):string{
   const column=f.kind==='BarChart'?category:f.kind==='PieChart'?x:undefined;
   if(typeof column!=='string')continue;
   let automatic=0,missing=false;
-  const source=b.intent.branches?.[0],dataset=source?.nodes[source.root]?.dataset;
+  const source=intentInputs(b.intent)?.[0],dataset=source?.source.kind==='scan'?source.source.nodes[scanSource(source).root]?.dataset:undefined;
   for(const t of tables){
    const selected=categoryRules({name:f.source,view:f.view,column,interactions:p.interactions},{name:t.source,view:t.view});
    if(!selected||selected.some(r=>!r.valid))continue;
@@ -179,7 +180,7 @@ export function preflightInteractions(p:Program):string{
    else if(selected.length)notes.add(title+' 无法确认联动。仅支持同范围的原始分类维度与可全量翻页明细。日期分桶、聚合结果、每组前 N 均不能用作这种联动，保留业务口径并说明限制。');
    else if(dataset&&!f.nested&&!t.nested){
     const q=p.bindings.get(t.source)?.intent,detail=q&&tableDetail(q);
-    if(detail?.leaf.nodes[detail.leaf.root]?.dataset.id===dataset.id)missing=true;
+    if(detail&&scanSource(detail.leaf).nodes[scanSource(detail.leaf).root]?.dataset.id===dataset.id)missing=true;
    }
   }
   if(automatic>1)notes.add(label(f)+' 有多张可自动联动的明细表。若用户只允许筛某张表，给各表独立 view，在 interaction! 中用 filter(target: 目标视图.原始分类列) 限定。未指定目标时由用户选择。');

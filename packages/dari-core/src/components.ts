@@ -14,7 +14,7 @@ export const builtinComponents:Record<string,ComponentContract>={
  a:{...content('静态超链接'),attributes:{href:attribute('String','静态 http、mailto、片段或绝对路径链接',true)}},
  br:{description:'换行',children:false,attributes:{}},hr:{description:'分隔线',children:false,attributes:{}},
  UseValue:{description:'展示已准备好的标量引用，保留数据来源',children:false,attributes:{ref:attribute('Scalar | Option(Scalar)','直接引用 data、局部值或其字段；计算和默认值处理在前序完成',true),precision:attribute('Int','展示的小数位数'),format:attribute('TimeFormat','与被引用值类型匹配的时间展示格式')}},
- Table:{description:'展示有明确行数上界的表格',children:false,attributes:{data:attribute('Table(Schema) | Pivot(Index, Key, Value)','表数据引用；已证明的行数上界不超过 110',true),spec:attribute('Schema','表格配置：columns、labels、title、precision、formats、scales、value_labels')}},
+ Table:{description:'展示有明确行数上界的表格',children:false,attributes:{data:attribute('Table(Schema) | Pivot(Index, Key, Value)','普通表格最多 500 行，透视表最多 110 行',true),spec:attribute('Schema','表格配置：columns、labels、title、precision、formats、scales、value_labels')}},
  ColumnChart:{description:'柱图',children:false,attributes:{data:attribute('Table(Schema)','有界表数据引用',true),x:attribute('Projection','横轴字段选择器，如 $.name',true),value:attribute('Projection','数值字段选择器，如 $.value',true)}},
  UseReport:{description:'引用独立报告，链接名使用报告的 title',children:false,attributes:{ref:attribute('Report','已声明的 report 引用',true)}}
 };

@@ -22,11 +22,15 @@ export function parse(source:string,findings?:Fault[]):Node[]{
  const precedence:Record<string,number>={'||':1,'&&':2,'==':3,'!=':3,'in':3,'not_in':3,'<':4,'>':4,'<=':4,'>=':4,'+':5,'-':5,'*':6,'/':6,'%':6};
  function expr(min=0,plan=false):Node{
   let n=atom();
-  while(precedence[peek()]!==undefined&&precedence[peek()]>=min){
-   const op=take().text;
-   n={k:'binary',op,left:n,right:expr(precedence[op]+1),at:n.at,sourceStart:n.sourceStart??n.at};
-  }
-  while(min===0&&is('|>')&&(['unwrap_or','or'].includes(ts[pos+1]?.text)||(!plan&&n.k==='ref'&&ts[pos+1]?.text==='into_opt'))&&ts[pos+2]?.text==='('){
+  while(true){
+   if(precedence[peek()]!==undefined&&precedence[peek()]>=min){
+    const op=take().text;
+    n={k:'binary',op,left:n,right:expr(precedence[op]+1),at:n.at,sourceStart:n.sourceStart??n.at};
+    continue;
+   }
+   if(min!==0||!is('|>')||ts[pos+2]?.text!=='(')break;
+   const next=ts[pos+1]?.text;
+   if(!['unwrap_or','or'].includes(next)&&(plan||n.k!=='ref'||next!=='into_opt'))break;
    take();const operator=take();need('(');
    const args=list(')',()=>expr());
    if(operator.text==='into_opt'){
@@ -128,8 +132,8 @@ export function parse(source:string,findings?:Fault[]):Node[]{
   const start=pos;let name:string|undefined;
   try{
    if(is('interaction')){declarations.push(interaction());continue;}
-   const t=take();if(!['type','data','report','answer'].includes(t.text))throw new Fault('Use type, data, report, answer or interaction! declarations',t.at);name=t.text==='answer'?'answer':ident();const annotation=t.text==='data'&&eat(':')?type():undefined;if(t.text==='answer'&&is('='))throw new Fault('Use answer tree! { Answer [...] }; without =',ts[pos].at);if(t.text!=='answer')need('=');if(t.text==='type'&&is('enum')&&ts[pos+1]?.text==='{')throw new Fault('Enum declarations belong to the model. Use a published Type::Variant or a type alias.',ts[pos].at);const value=t.text==='type'?type():expr();
-   if(t.text==='data'&&is('|>')&&['inner_join','left_join','semi_join','anti_join','join'].includes(ts[pos+1]?.text)){
+   const t=take();if(!['type','data','report','answer'].includes(t.text))throw new Fault('Use type, data, report, answer or interaction! declarations',t.at);name=t.text==='answer'?'answer':ident();const annotation=t.text==='data'&&eat(':')?type():undefined;if(t.text==='answer'&&is('='))throw new Fault('Use answer tree! { Answer [...] }; without =',ts[pos].at);if(t.text!=='answer')need('=');if(t.text==='type'&&is('enum')&&ts[pos+1]?.text==='{')throw new Fault('Enum declarations belong to the model. Use a published Type::Variant or a type alias.',ts[pos].at);let value=t.text==='type'?type():expr();
+   if(t.text==='data'&&is('|>')&&['connect'].includes(ts[pos+1]?.text)){
     const op=ts[pos+1];
     throw new Fault(op.text+' requires two plans in the same query_remote! block',op.at,{
      code:'remote-join-scope',end:op.at+op.text.length,suggestion:'在同一个 query_remote! 内用 let 绑定两侧投影，再关联。分别声明的 data 已是查询结果。'

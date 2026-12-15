@@ -1,9 +1,9 @@
 import { isRecord } from './host.ts';
-import type { VirtualSubDataset } from './knowledge-graph.ts';
+import type { Subset } from './knowledge-graph.ts';
 
-export function readVirtualSubDatasets(declarations:unknown,hasDataset:(id:string)=>boolean):Map<string,VirtualSubDataset> {
+export function readSubsets(declarations:unknown,hasDataset:(id:string)=>boolean):Map<string,Subset> {
   if (!Array.isArray(declarations)) throw new Error('Invalid virtual subdatasets');
-  const subsets = new Map<string,VirtualSubDataset>();
+  const subsets = new Map<string,Subset>();
   for (const declaration of declarations) {
     if (!isRecord(declaration) || typeof declaration.dataset !== 'string' ||
         typeof declaration.parent !== 'string' || declaration.dataset === declaration.parent ||

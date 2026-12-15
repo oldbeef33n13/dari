@@ -4,11 +4,13 @@
 
 `min`、`max` 也可用于时间列，保留时间类型。无有效值时结果为空。
 
-用 `group_by({...})` 声明分组键，再在 `project` 中用 `count()`、`count(列)`、`count_if(条件)`、`avg(列)`、`min(列)` 或 `max(列)` 计算。空键 `group_by({})` 聚合全部匹配行。`count()` 统计输入行，`count(列)` 统计非空值。`count_if` 比较输入列和同类型参数，可空比较用 `(比较式) |> unwrap_or(False)`。排序和限行作用于聚合结果。
+投影和排名保留唯一完整非空身份时可用 `group_by(rows)`。关联后可指定其中一侧，如 `linked |> group_by(parents)`。投影时引用分组键当前的列名。
+
+单列 `group_by(rows.kind)` 等价于 `group_by({kind:rows.kind})`。用 `group_by({...})` 声明分组键，再在 `project` 中用 `count()`、`count(列)`、`count_if(条件)`、`avg(列)`、`min(列)` 或 `max(列)` 计算。空键 `group_by({})` 聚合全部匹配行。`count()` 统计输入行，`count(列)` 统计非空值。`count_if` 比较输入列和同类型参数，可空比较用 `(比较式) |> unwrap_or(False)`。排序和限行作用于聚合结果。
 
 ```dari
 data rows = query_remote! {
-    let a = from(demo::Items);
+    let a = from(demo::Item::SOURCE);
     let grouped = a |> group_by({category: a.category});
     let output = grouped |> project({category: grouped.category, total: count()});
     output |> order_by(desc(output.total)) |> top(10)
@@ -19,7 +21,7 @@ data rows = query_remote! {
 
 ```dari
 data counts = query_remote! {
-    let events = from(demo::Events).as!(e);
+    let events = from(demo::Event::SOURCE).as!(e);
     let grouped = events |> group_by({
         subject: deny_none({kind: e.subject_kind, id: e.subject_id})
     });
@@ -38,8 +40,15 @@ data counts = query_remote! {
 
 在同一个远端查询里，先投影每个设备的窗口均值为 `rows.cpu`，再写 `rows |> filter(rows.cpu > avg(rows.cpu)) |> order_by(desc(rows.cpu), asc(rows.id)) |> top(100)`。阈值使用同一份投影结果，空值不参与均值计算，默认排除比较结果为空的行。也可用 `deny_none(比较式)` 显式排除，或用 `allow_none(比较式)` 保留。需要总数时可用 `truncate(n)`。
 
-远端投影后的相对筛选可用 `rows |> filter(rows.value > avg(rows.value, rows.device_id))`。第二个参数是分区键，比较后仍保留原行。先投影到业务比较所需的粒度，再计算分区均值。
+投影后可用 `rows |> filter(rows.value == max(rows.value))` 保留全部并列最大行。相对筛选支持列类型允许的 `min`、`max`、`avg`、`sum`，保留原行粒度。第二个参数指定分区，例如 `rows |> filter(rows.value > avg(rows.value, rows.device_id))` 在各设备内比较。
 
-按主体统计关联子项且需要保留无匹配主体时，保留可选关联产生的空行，若模型能证明每条子项记录最多出现一次，对子项完整单列键使用 `count(子项.id)`，空行计为零。多条关联路径可能重复展开子项时，可用 `count_distinct(子项.id)` 按身份去重。
+关联后按展开的行计数。用 `allow_none` 保留无匹配主体时，`count()` 会计入占位行，`count(子项.id)` 只计非空行。若同一子项出现多次，按单列身份去重用 `count_distinct(子项.id)`。
 
 同组聚合可直接组合，例如 `ratio(count_if(条件), count())` 表示组内占比。跨组占比先单独求总数，用 `into_opt()` 和 `map_opt(total, $.n)` 取得标量作分母。同组的两个 `count()` 都只统计当前组。
+
+单个无载荷枚举维度可在分组投影后接 `include_empty()`。投影包含枚举键和 `count`、`count_if` 或 `count_distinct`，缺档计 0。空键按原有空值策略保留或排除。按实体补零见 `help::REMOTE_IDENTITY`。
+
+```dari
+let g = events |> group_by({kind: deny_none(events.kind)});
+let counts = g |> project({kind: g.kind, n: count()}) |> include_empty();
+```

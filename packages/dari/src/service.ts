@@ -74,7 +74,7 @@ export function createServiceHandler(integration:import('./integration.ts').Inte
        (i.kind==='open_profile'||i.kind==='navigate'||i.kind==='action'));
       let plan:unknown;
       if(source.serverPage!==false){
-       try{plan=projectTable?.(source,filters.length>0||entity.length>0||!!source.binding.intent?.branches||!!source.binding.intent?.steps.some(s=>s.kind==='cast_as'));}catch{/* Keep the visible preview. */}
+       try{plan=projectTable?.(source,filters.length>0||entity.length>0||(!!source.binding.intent&&source.binding.intent.source.kind!=='scan')||!!source.binding.intent?.steps.some(s=>s.kind==='cast_as'));}catch{/* Keep the visible preview. */}
       }
       const profiles=!plan&&preview?snapshots?.collect(source,run.values[source.name]):undefined;
       if(plan||preview)tableBlocks.push({ordinal,original,total,...(preview&&{preview}),...(plan?{plan}:{}),...(profiles?{profiles}:{}),

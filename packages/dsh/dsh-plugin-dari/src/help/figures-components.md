@@ -40,7 +40,7 @@
 
 ```dari
 data class_rows = query_remote! {
-    let a = from(demo::Items);
+    let a = from(demo::Item::SOURCE);
     let grouped = a |> group_by({cls: a.category});
     let output = grouped |> project({cls: grouped.cls, total: count()});
     output |> order_by(desc(output.total))

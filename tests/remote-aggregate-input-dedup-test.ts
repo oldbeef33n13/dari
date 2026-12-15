@@ -11,9 +11,9 @@ const groupedModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
         capabilities:{projectable:true,groupable:true,filters:[],orderable:true}
     }}
 }},check_type(intent){
-    const [source]=intent.branches??[];
+    assert.equal(intent.source.kind,'regroup');
+    const [source]=intent.source.inputs;
     assert(source);
-    assert.equal(intent.regroup,true);
     assert.deepEqual(intent.steps.map(step=>step.kind),['group_by','project','order_by','take']);
     const input=source.steps[0];
     assert(input.kind==='project'&&input.value.kind==='record');

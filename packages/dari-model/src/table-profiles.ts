@@ -1,3 +1,4 @@
+import {intentInputs,scanSource} from '@local/dari-core';
 import {
  decodeTableRows,encodeIntent,proofTarget,same,verifyReceipt,
  type Binding,type CategorySource,type IntentType,type ModelCheckPort,type ModelExecutionPort,type Program,
@@ -31,26 +32,26 @@ export function profileProjection(q:IntentType,keys:string[],union=false,checker
   if(device)out.links.push({...device,domain:'device'});
   return out;
  }
- if(q.pair||q.branches&&(!q.regroup||q.branches.length!==1))return out;
+ if(q.source.kind==='scan'?scanSource(q).pair:!['regroup','lookup_identity'].includes(q.source.kind))return out;
  const lookup=q.steps[0];
- if(lookup?.kind==='lookup_identity'&&q.branches&&q.steps.slice(1).every(s=>['filter','order_by','take'].includes(s.kind))){
+ if(lookup?.kind==='lookup_identity'&&q.source.kind==='lookup_identity'&&q.steps.slice(1).every(s=>['filter','order_by','take'].includes(s.kind))){
   const index=keys.indexOf(lookup.label);
-  const grouped=q.branches[0],source=grouped.branches?.[0];
-  if(index>=0&&grouped.branches?.length===1&&source?.nodes[source.root]?.dataset.symbol==='ic::CURRENT_ALARM')
+  const grouped=q.source.inputs[0],source=intentInputs(grouped)?.[0];
+  if(index>=0&&intentInputs(grouped)?.length===1&&source?.source.kind==='scan'&&source.source.nodes[scanSource(source).root]?.dataset.symbol==='ic::CurrentAlarm::SOURCE')
    out.links.push({index,key:lookup.identity,kindKey:lookup.domain,domain:'device'});
   return out;
  }
- const leaf=q.branches?.[0]??q;
- if(leaf.branches||leaf.pair||leaf.regroup)return out;
+ const leaf=intentInputs(q)?.[0]??q;
+ if(leaf.source.kind!=='scan'||scanSource(leaf).pair)return out;
  // Sorting or limiting an already projected join may introduce an outer
  // query with no projection. Its columns are the inner record unchanged.
  // Keep the wrapper (including all predicates and limits) and attach the
  // verified keys to the inner read only. Never cross a regroup or union.
  if(leaf!==q&&q.steps.every(s=>['filter','order_by','take'].includes(s.kind))){
   const projection=profileProjection(leaf,keys,false,checker);
-  return {...projection,intent:{...q,branches:[projection.intent]}};
+  return {...projection,intent:{...q,source:{kind:'regroup',inputs:[projection.intent]}}};
  }
- const data=leaf.nodes[leaf.root]?.dataset;
+ const data=scanSource(leaf).nodes[scanSource(leaf).root]?.dataset;
  const project=leaf.steps.find(s=>s.kind==='project'),outer=q.steps.find(s=>s.kind==='project');
  if(!data||project?.value.kind!=='record'||outer?.value.kind!=='record')return out;
  const input=project.value.fields,columns=outer.value.fields;
@@ -66,7 +67,7 @@ export function profileProjection(q:IntentType,keys:string[],union=false,checker
  function identity(expression:QueryExprType){
   const ref=field(expression);
   if(ref?.kind!=='member')return;
-  const ds=leaf.nodes[ref.node]?.dataset;
+  const ds=scanSource(leaf).nodes[ref.node]?.dataset;
   if(!ds||ds.id!==ref.member.owner)return;
   const rule=entityRule(ds.symbol,ref.member.symbol);
   const key=rule?.identity??(ds.identityKeys?.length===1?ds.identityKeys[0]:undefined);
@@ -76,7 +77,7 @@ export function profileProjection(q:IntentType,keys:string[],union=false,checker
  function mainName(expression:QueryExprType):boolean{
   if(expression?.kind==='call'&&expression.name==='or')return expression.args.every(mainName);
   const match=identity(expression);
-  return match?.domain==='device'&&leaf.steps.some(s=>s.kind==='connect'&&s.from===leaf.root&&s.to===match.node&&
+  return match?.domain==='device'&&leaf.steps.some(s=>s.kind==='connect'&&s.from===scanSource(leaf).root&&s.to===match.node&&
    s.relation.symbol.startsWith('ic::ALARM_MAIN_')&&['One','Optional'].includes(s.relation.toCardinality));
  }
  const canAdd=!grouped&&[leaf,q].every(part=>part.steps.every(s=>
@@ -93,14 +94,14 @@ export function profileProjection(q:IntentType,keys:string[],union=false,checker
  // A link's port DN may refer to a non-network port. The optional model
  // relation proves the port exists, and its parent must match the same end.
  // No extra lookup per row, no change in the number of rows.
- const nodes=leaf.nodes.slice(),joins:IntentType['steps']=[];
+ const nodes=scanSource(leaf).nodes.slice(),joins:IntentType['steps']=[];
  const ends=new Map<string,number>();
  type Ref=NonNullable<ReturnType<typeof identity>>;
  function endpoint({node,key}:Ref){
   const end=key==='a_port_dn'?'A':'Z';
-  const dataset=checker?.datasets['ic::NETWORK_PORT'];
+  const dataset=checker?.datasets['ic::NetworkPort::SOURCE'];
   const relation=checker?.relations?.['ic::NETWORK_PORT_AT_LINK_'+end+'_END'];
-  if(!dataset||relation?.from!==dataset.id||relation.to!==leaf.nodes[node].dataset.id||
+  if(!dataset||relation?.from!==dataset.id||relation.to!==scanSource(leaf).nodes[node].dataset.id||
    !['Optional','One'].includes(relation.fromCardinality)||!relation.toIdentityDeterminesJoin)return;
   const code=node+end;
   let index=ends.get(code);
@@ -131,22 +132,22 @@ export function profileProjection(q:IntentType,keys:string[],union=false,checker
    // the exact checked predicate over their IDs rather than comparing labels.
    const left=identity(e.args[1]),right=identity(e.args[2]);
    if(left&&right&&left.domain===right.domain&&left.node===right.node&&
-      leaf.nodes[left.node].dataset.symbol==='ic::PHYSICAL_LINK'){
+      scanSource(leaf).nodes[left.node].dataset.symbol==='ic::PhysicalLink::SOURCE'){
     if(left.domain==='port'){bindPort(index,alias,left,right,e.args[0]);continue;}
     extra[alias]={...e,args:[e.args[0],projectKey(left.node,left.key),projectKey(right.node,right.key)]};
     out.links.push({index,key:alias,domain:left.domain});
    }
    continue;
   }
-  const match=data.symbol==='ic::CURRENT_ALARM'&&mainName(e)?
-   {domain:'device',node:leaf.root,key:'main_device_id'}:identity(e);
+  const match=data.symbol==='ic::CurrentAlarm::SOURCE'&&mainName(e)?
+   {domain:'device',node:scanSource(leaf).root,key:'main_device_id'}:identity(e);
   if(!match)continue;
   const {key,node,domain}=match;
-  if(domain==='port'&&leaf.nodes[node].dataset.symbol==='ic::PHYSICAL_LINK'){
+  if(domain==='port'&&scanSource(leaf).nodes[node].dataset.symbol==='ic::PhysicalLink::SOURCE'){
    if(canAdd)bindPort(index,alias,match);
    continue;
   }
-  const kind=domain==='device'?deviceKind(leaf.nodes[node].dataset.symbol):undefined;
+  const kind=domain==='device'?deviceKind(scanSource(leaf).nodes[node].dataset.symbol):undefined;
   const projected=(member:string)=>Object.keys(columns).find(k=>{
    const ref=field(columns[k]);
    return ref?.kind==='member'&&ref.node===node&&ref.member.symbol===member;
@@ -174,7 +175,7 @@ export function profileProjection(q:IntentType,keys:string[],union=false,checker
   if(part===leaf&&joins.length){
    const steps=part.steps.slice();
    steps.splice(steps.findIndex(s=>s.kind==='project'),0,...joins);
-   part={...part,nodes,steps:steps.map((s,i)=>({...s,id:'step_'+i}))};
+   part={...part,source:{...scanSource(part),nodes},steps:steps.map((s,i)=>({...s,id:'step_'+i}))};
   }
   return {...part,steps:part.steps.map(s=>s.kind==='project'&&s.value.kind==='record'?
    {...s,value:{...s.value,fields:{...s.value.fields,...fields}}}:s)};
@@ -182,7 +183,7 @@ export function profileProjection(q:IntentType,keys:string[],union=false,checker
  out.hidden=Object.keys(extra);
  if(out.hidden.length){
   out.intent=append(q,extra);
-  if(q.branches)out.intent.branches=[append(leaf,inner)];
+  if(q.source.kind==='regroup')out.intent.source={kind:'regroup',inputs:[append(leaf,inner)]};
  }
  return out;
 }

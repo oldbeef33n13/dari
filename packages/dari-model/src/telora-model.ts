@@ -1,11 +1,11 @@
 import {readRelationPaths} from './relation-paths.ts';
 import type {UnionBranch,GroupingDimension} from "../../dari-core/src/model.ts";
-import {readAbstractDatasetUnions} from './abstract-dataset-unions.ts';
+import {readUnionSets} from './abstract-dataset-unions.ts';
 import {readBuildInformation} from './service-metadata.ts';
 import {readDisplayLabels,readPresentationCatalog} from './display-labels.ts';
-import {readVirtualSubDatasets} from './virtual-subdatasets.ts';
+import {readSubsets} from './virtual-subdatasets.ts';
 import {modelErrorText,ModelCheckFailure,type InputOrigin} from '@local/dari-core';
-import {sharedTypes,show} from '@local/dari-core';
+import {DeferredParameter,sharedTypes,show,storage} from '@local/dari-core';
 import {Worker} from 'node:worker_threads';
 import {accessSync,readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -82,12 +82,14 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         return published;
     }
     const started=performance.now();
+    let mappings:Record<string,{cases:{name:string;wires:unknown[]}[]}>;
     let contract:{supports_literal_false?:boolean;cast_targets?:{target:string;source:string;dimensions:{name:string;type_name:string}[];measures:{name:string;type_name:string}[]}[];contract_id:string;abi_version:string;datasets:WireDataset[];relations:Omit<RelationSymbol,'kind'>[];types:{name:string;logical:string;storage:string;preferred?:boolean}[];codec_module:string};
     try{
         contract=request('ontology/model',{method:'contract',input:{}});
         if(contract.abi_version!==MODEL_ABI_VERSION)throw Error('Unsupported model proof ABI '+contract.abi_version);
         // Trusted model build output; .dari text is never executed as JavaScript.
         const generated=await import('data:text/javascript;base64,'+Buffer.from(contract.codec_module).toString('base64'));
+        mappings=generated.mappings??{};
         codecs=generated.createCodecs(primaryCodecs);presentations=generated.presentations;semantics=generated.semantics;meanResults=generated.meanResults??{};
         if(!presentations||!semantics)throw Error('Model must publish independent semantic and presentation contracts');
         for(const t of contract.types){
@@ -104,13 +106,18 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
     }catch(e){await close();throw e;}
     stats.contractMs=performance.now()-started;
     const datasets:Record<string,DatasetSymbol>=Object.create(null);
+    const datasetIds=new Set(contract.datasets.map(dataset=>dataset.id));
+    const subsets=virtualSubDatasets===undefined?undefined:readSubsets(virtualSubDatasets,id=>datasetIds.has(id));
     for(const item of contract.datasets){
+        const parent=subsets?.get(item.id)?.parent;
         const members:Record<string,MemberSymbol>=Object.create(null);
         for(const m of item.members){
             if(Object.hasOwn(members,m.symbol))throw Error('Ambiguous published model member '+item.symbol+'.'+m.symbol);
             const type=business(m.logical,m.storage);
             const capabilities=m.filters===undefined?undefined:{projectable:m.projectable!,groupable:m.groupable!,filters:m.filters,orderable:m.orderable!};
-            members[m.symbol]={capabilities,...(m.observation?{observation:true}:{}),sumSource:m.sum_source??undefined,kind:m.kind,id:m.id,symbol:m.symbol,owner:item.id,type:m.nullable?{kind:'option',inner:type}:type};
+            const mapping=mappings[item.id+'/'+m.id]??(parent?mappings[parent+'/'+m.id]:undefined);
+            const counts=mapping?.cases.map(entry=>[entry.name,entry.wires.length]);
+            members[m.symbol]={...(counts?{variantSourceCounts:Object.fromEntries(counts)}:{}),capabilities,...(m.observation?{observation:true}:{}),sumSource:m.sum_source??undefined,kind:m.kind,id:m.id,symbol:m.symbol,owner:item.id,type:m.nullable?{kind:'option',inner:type}:type};
         }
         if(Object.hasOwn(datasets,item.symbol))throw Error('Ambiguous published Dataset '+item.symbol);
         datasets[item.symbol]={kind:'dataset',id:item.id,symbol:item.symbol,rowType:item.row_type??undefined,grainKeys:item.grain_keys??undefined,identityKeys:item.identity_keys??undefined,identityAttributes:item.identity_attributes??undefined,dimensions:item.dimensions,members};
@@ -130,13 +137,12 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             measures
         });
     }
-    const datasetIds=new Set(Object.values(datasets).map(dataset=>dataset.id));
     const displayLabels=await readDisplayLabels(labelSource,datasets).catch(async error=>{await close();throw error;});
     const relations=contract.relations.map(r=>({...r,kind:'relation' as const}));
     const model:ModelCheckPort={
         ...(displayLabels && {displayLabels}),
-        ...(abstractDatasetUnions===undefined?{}:{abstractDatasetUnions:readAbstractDatasetUnions(abstractDatasetUnions,id=>datasetIds.has(id))}),
-        ...(virtualSubDatasets===undefined?{}:{virtualSubDatasets:readVirtualSubDatasets(virtualSubDatasets,id=>datasetIds.has(id))}),
+        ...(abstractDatasetUnions===undefined?{}:{abstractDatasetUnions:readUnionSets(abstractDatasetUnions,id=>datasetIds.has(id))}),
+        ...(subsets?{virtualSubDatasets:subsets}:{}),
         expandUnion(input){
             const key=JSON.stringify(input);
             const result=request('ontology/model',{method:'expand_union',input},[],key);
@@ -175,9 +181,18 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             }
         }catch(error){await close();throw error;}
     }
-    function bind(plan:unknown,parameters:unknown[],total=false){
+    function bind(plan:unknown,parameters:unknown[],total=false,bindingTypes?:string[]){
             const {checked,constants,parameterTypes}=plan as {checked:WireTemplate;constants:Map<number,unknown>;parameterTypes:Map<number,Type>};
             const bindings:any[]=[];
+            function append(value:unknown,type?:Type){
+                bindings.push(value);
+                if(!bindingTypes)return;
+                if(type)bindingTypes.push(storage(type).type);
+                else if(typeof value==='string')bindingTypes.push('String');
+                else if(typeof value==='boolean')bindingTypes.push('Bool');
+                else if(typeof value==='number')bindingTypes.push(Number.isInteger(value)?'Int':'Float');
+                else bindingTypes.push('Unknown');
+            }
             // Scan SQL tokens: placeholders in quoted text/comments are not bindings.
             // PostgreSQL reuses `$n` handles, SQLite renders `?n` handles, and the protocol
             // adds `:__dari_n` parameters; UQL additionally renders bare positional `?` whose
@@ -186,7 +201,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             if(!template)throw Error('Model transform contradicts published total row count capability');
             const positional=dialect==='Uql';
             const pattern=positional
-                ?/'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(\d+)|\?/g
+                ?/'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(?:epoch_)?(\d+)|\?/g
                 :/'(?:''|[^'])*'|"(?:""|[^"])*"|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(\d+)/g;
             const bindSql=(template:string, allocated:NonNullable<WireTemplate["bindings"]>):string=>{
                 const positions=new Map<string,number>();
@@ -195,7 +210,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
                 if(constant===undefined&&parameter===undefined){
                     if(!positional||token!=='?')return token;
                     if(occurrences>=allocated.length)throw Error('Model transform contradicts published UQL bindings');
-                    bindings.push(allocated[occurrences++]);
+                    append(allocated[occurrences++]);
                     return '?';
                 }
                 const position=positions.get(token);
@@ -204,6 +219,14 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
                 const value=constant!==undefined?allocated[Number(constant)-1]:constants.has(index)?constants.get(index):parameters[index];
                 if(value===undefined)throw Error('Missing model binding');
                 let type=parameterTypes.get(index);
+                const epoch=token.startsWith(':__dari_epoch_');
+                if(epoch && (!type || storage(type).type!=='DateTimeUtc'))throw Error('Expected a DateTimeUtc binding');
+                const epochType:Type={kind:'scalar',name:'EpochMillis'};
+                if(value instanceof DeferredParameter){
+                    append(value,epoch?epochType:type);
+                    positions.set(token,bindings.length);
+                    return dialect==='Postgres'?'$'+bindings.length:'?';
+                }
                 if(type?.kind==='option')type=type.inner;
                 const unwrapped=value?.tag==='None'?null:value?.tag==='Some'?value.value:value;
                 let encoded=unwrapped;
@@ -224,7 +247,11 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
                 }
                 const nativeBoolean = (dialect === 'Postgres' || positional) &&
                     typeof unwrapped === 'boolean' && type?.name === 'Bool';
-                bindings.push(nativeBoolean ? unwrapped : encoded);
+                if(epoch){
+                    const millis=encoded===null?null:Date.parse(String(encoded));
+                    if(millis!==null&&!Number.isSafeInteger(millis))throw Error('Invalid DateTimeUtc binding');
+                    append(millis,epochType);
+                }else append(nativeBoolean ? unwrapped : encoded,type);
                 positions.set(token,bindings.length);
                 return dialect==='Postgres'?'$'+bindings.length:'?';
                 });

@@ -30,7 +30,7 @@ export async function createIntegration(options): Promise<Integration> {
 
 CLI 和 service 将 `--database` 作为 options.database 交给集成模块。集成模块按需打开业务库，检查与 LSP 仅需模型。
 
-远端结果按节点复用。检查证明每个远端阶段最多 500 行、单个展现输入最多 110 行，执行时再次核对实际行数。
+远端结果按节点复用。检查证明每个远端阶段最多 500 行、普通表格和折线图最多 500 行，透视表和其余图表最多 110 行，执行时再次核对实际行数。
 
 ## 展现与上下文
 
@@ -78,7 +78,7 @@ const executor: UqlExecutor = {
 - 引擎须支持模型渲染出的 UQL 函数、窗口函数和纯位置 `?` 绑定，并按模型发布的存储编码返回值；行数不得超过已证明的上界，宿主会复核
 - 可信集成通过 `createIntegration({model, dialect: "Uql", uql: executor})` 传入执行器；DSH 部署 profile 在插件配置 `dari.uqlExecutor` 指定一个模块路径，该模块导出 `openUqlExecutor(options)` 并返回满足契约的对象，`loadUqlExecutor` 复核模块契约。UQL 方言缺少执行器时以 `UQL dialect requires a UQL executor` 拒绝
 - UQL 远端不需要工作区 `dataFile`
-- 模型在 UQL 方言下于检查期拒绝远端 `pivot`、地区时间桶、年／季／周时间桶和二进制文本排序（`in_subnet`），诊断指明 UQL 原因
+- UQL 的 `pivot` 在远端按全局列序号做条件聚合，宿主将各列键值对还原为透视表。`fixed_bucket` 的时间原点与采用毫秒编码的比较参数在绑定时转换为纪元毫秒。
 
 可用 IC 模型与 IC 数据运行 `node tests/uql-integration.ts /path/to/ic.wasm /path/to/ic.sqlite`：同一模型分别以 SQLite 与 UQL 方言执行 `tests/fixtures/uql` 的稿件，UQL 由测试内的 SQLite 参考执行器产出，两种方言的 `dataDocument` 必须一致，fail-closed 稿件按期望表拒绝。参考执行器只用于对照，不是引擎实现。
 
@@ -100,13 +100,13 @@ Dari 将 `from_union!` 和 `union_all!` 的模型类型对齐编入远端意图�
 
 模型可在 `ontology.polymorphic_references` 发布引用数组。每个引用声明内部数据集 ID `datasetId`、公开符号 `dataset`、成员 `member`、判别字段 `discriminator`、解析后身份字段 `resolved`、说明 `description` 和候选数组 `targets`。每个候选声明 `relation`、`dataset`、`identity` 与 `kind`。引用候选范围由模型独立声明。路径搜索仅沿已发布的关系遍历，按遍历方向显示基数。指标覆盖范围与引用范围分别核对。
 
-### AbstractDatasetUnion
+### UnionSet
 
 模型可在构建信息 `ontology.abstract_dataset_unions` 中发布知识 ID `id`、发现词汇 `names` 和成员数据集的内部 ID `datasets`。可以同时发布公共行类型 `rowType` 和逐成员属性映射 `members`，其中每个映射包含 `dataset` 与 `fields`（公共属性和发布成员符号的二元组）。公共属性的结果类型来自模型的 `cast_as` 契约。集合要用于远端合并，模型须发布公共行类型及其成员映射。
 
 `dari_kg_discover` 返回集合的成员范围。`dari_kg_info` 接受集合的知识 ID，并展示已声明的公共属性分别覆盖哪些成员。
 
-使用 `from_union!(ic::DeviceBase, ic::DeviceBase::ALL)` 选择全部成员，或用 `from_union!(ic::DeviceBase, [ic::NETWORK_DEVICE, ic::SERVER_DEVICE])` 选择子集。筛选可引用每个选中成员均具备筛选映射的公共属性。投影选择公共属性，排序和限行作用于合并结果。
+使用 `from_union!(ic::DeviceBase, ic::DeviceBase::ALL)` 选择全部成员，或用 `from_union!(ic::DeviceBase, [ic::NetworkDevice::SOURCE, ic::ServerDevice::SOURCE])` 选择子集。筛选可引用每个选中成员均具备筛选映射的公共属性。投影选择公共属性，排序和限行作用于合并结果。
 
 ```dari
 data matches = query_remote! {

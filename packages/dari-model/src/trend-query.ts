@@ -20,7 +20,7 @@ const maxBatches=10;
 // expressions, regardless of the names chosen by the author.
 function recognize(binding:Binding){
  const q=binding?.intent;
- if(!q?.regroup||q.branches?.length!==1||q.steps.length!==4||binding.result?.keyColumns?.length!==1)return;
+ if(q?.source.kind!=='regroup'||q.steps.length!==4||binding.result?.keyColumns?.length!==1)return;
  const [group,project,sort,limit]=q.steps;
  const x=binding.result.keyColumns[0];
  if(group.kind!=='group_by'||group.value.kind!=='record'||Object.keys(group.value.fields).length!==1||
@@ -60,7 +60,8 @@ export function planTrend(line:LineSource,drill=planDeviceDrill(line)):TrendPlan
 // scope, keys, ordering and aggregates, but group at the observed timestamp.
 // No device identifiers or raw rows are sent to the browser.
 function grouped(q:IntentType,hour:boolean,size:number):IntentType{
- const [leaf]=q.branches!;
+ if(q.source.kind!=='regroup')throw Error('Expected grouped trend');
+ const [leaf]=q.source.inputs;
  const steps=leaf.steps.map(step=>{
   if(!hour||step.kind!=='project'||step.value.kind!=='record')return step;
   const fields:Record<string,QueryExprType>={...step.value.fields};
@@ -70,7 +71,7 @@ function grouped(q:IntentType,hour:boolean,size:number):IntentType{
   }
   return {...step,value:{...step.value,fields}};
  });
- return {...q,branches:[{...leaf,steps}],steps:q.steps.map(s=>s.kind==='take'?{...s,count:size}:s)};
+ return {...q,source:{kind:'regroup',inputs:[{...leaf,steps}]},steps:q.steps.map(s=>s.kind==='take'?{...s,count:size}:s)};
 }
 
 type Measure={key:string;count:string;multiplier:number};

@@ -1,3 +1,4 @@
+import {intentInputs} from '@local/dari-core';
 import {randomUUID} from 'node:crypto';
 import {Temporal} from '@js-temporal/polyfill';
 import type {Binding,LineSource,QueryExprType} from '@local/dari-core';
@@ -36,14 +37,14 @@ function localDay(value:unknown,zone:string){
 // parameter comparisons on the precise timestamp used by the checked day bucket.
 export function dateParameters(binding:Binding){
   const root=binding.intent;
-  if(!root?.regroup||root.branches?.length!==1||!binding.result?.maxRows)return;
+  if(root?.source.kind!=='regroup'||!binding.result?.maxRows)return;
   // A device-weighted mean groups samples by device/day first. Only cross
   // that single, unbounded grouping stage; its leaf holds the time predicates.
-  const input=root.branches[0];
-  if(input.regroup&&(input.branches?.length!==1||input.steps.length!==2||
+  const input=root.source.inputs[0];
+  if(input.source.kind==='regroup'&&(input.steps.length!==2||
      input.steps[0].kind!=='group_by'||input.steps[1].kind!=='project'))return;
-  const q=input.regroup?input.branches![0]:input;
-  if(q.branches)return;
+  const q=input.source.kind==='regroup'?input.source.inputs[0]:input;
+  if(intentInputs(q))return;
   const projection=q.steps.find(s=>s.kind==='project');
   if(projection?.kind!=='project'||projection.value.kind!=='record')return;
   const buckets=Object.values(projection.value.fields).filter(e=>e.kind==='calendar_bucket'||e.kind==='utc_bucket');

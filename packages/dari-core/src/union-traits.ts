@@ -1,9 +1,9 @@
 import {Fault,type Node} from './syntax.ts';
-import type {AbstractDatasetUnion} from './model.ts';
+import type {UnionSet} from './model.ts';
 
-type Member=NonNullable<AbstractDatasetUnion['members']>[number];
+type Member=NonNullable<UnionSet['members']>[number];
 
-export function validateTraits(base:Node,scopes:AbstractDatasetUnion[]){
+export function validateTraits(base:Node,scopes:UnionSet[]){
  const seen=new Set([base.path[0]]);
  for(const trait of base.traits??[]){
   const name=trait.path[0];

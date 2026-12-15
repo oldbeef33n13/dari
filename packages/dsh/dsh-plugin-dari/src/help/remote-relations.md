@@ -10,13 +10,23 @@ query_remote! 通过 from 引入模型源，用 `from(公开Dataset符号).as!(a
 
 `filter(!exists(Relation, from_node, to_node, peer_predicate))` 保留没有匹配对端行的输入行。对端谓词和端点作用域与 `exists` 一致。
 
-`left |> semi_join(right, left.id == right.id)` 保留在右侧有匹配的左行，`anti_join` 保留无匹配的左行。两个输入都先具名投影，连接键须非空且业务类型相同，复合键用 `&&` 连接各项等值条件。
+投影保留一个能确定关系方向的完整非空端点身份后，可继续 `let linked = rows |> connect(deny_none(Relation)).as!(peer);`。改名、排序和取榜首保留来源。`linked` 优先读取原投影列，也能读取唯一匹配的对端成员。重名时用 `peer` 指定对端。用 `allow_none` 保留无子项的主体，`count(peer.id)` 统计对端 ID 非空的行数，`count_distinct(peer.id)` 统计不同 ID 数。
 
-需要右侧列时，用 `left |> inner_join(right, left.id == right.peer)` 只保留匹配行，右列保留原类型。用 `left_join` 保留全部左行，未匹配时右列为空。两者均要求左右列名互异，右侧在连接键上已证明唯一，例如先分组并投影完整组键。用连接结果的绑定引用列。
+## 按身份匹配数据集
+
+先前用 `data selected = query_remote! { ... };` 定义的普通远端表可直接在后续 `query_remote!` 内作为管道输入或关联对象。只供远端组合时，计划保留完整结果与身份。显式的排序和限行仍然生效。交给表格或取值时另行检查返回上界。
+
+模型节点可直接与榜单或投影结果匹配。复合身份须保留全部键。左侧可用模型发布的所属对象引用，`connect(deny_none(right))` 排除空键和未匹配行，`connect(allow_none(right))` 保留左行。取右列须证明右键唯一。`exists` 允许右侧重复。任一键分量为空均无匹配，`!exists` 保留未匹配行。键列可以改名。模型根据来源识别身份。两侧有多个共同身份时，在投影中选定一个。
+
+- `left |> filter(exists(right))` 保留有匹配的左行，`filter(!exists(right))` 保留无匹配的左行。多个结果集可写 `filter(exists(a) || exists(b))`，也可与行条件组合。右侧多次命中仍只保留一次左行。
+- `left |> connect(deny_none(right))` 取得匹配行的右列。`connect(allow_none(right))` 保留全部左行，未匹配时右列为空。右侧身份须可证明唯一，例如按完整身份分组再投影。同名身份键保留左列，其他重名列须改名。可用原绑定区分两侧成员。含模型节点时，用 `project` 明确交付列。
+- 两侧分别保留具体关系的两个端点身份时，用 `filter(exists(Relation, right))` 或 `connect(deny_none(Relation), right)`。保留未匹配行用 `connect(allow_none(Relation), right)`。沿一对多方向取列会展开行。
+
+## 模型关系的端点和谓词
 
 虚拟子集继承父 Dataset 的成员、分组维度和关系。用子集公开符号作为源时，模型自动应用子集的行条件。通过父关系指向某个子集时，先用 `from(子集)` 声明目标，并按关系发布的顺序显式传入两个端点。目标子集可能缩小匹配范围，可用 `allow_none` 保留未匹配行，或用 `deny_none` 排除。
 
-`exists` 返回 `Bool`，可与行条件组合，例如 `filter(a.active == True || exists(...))`。若整体为 `Option(Bool)`，须显式处理空值。每个对端只在自己的谓词内可见。可空对端谓词用 `deny_none(条件)` 将空视为不匹配，或用 `allow_none(条件)` 将空视为匹配。没有对端时，`exists` 仍为假。
+原始节点上的 `exists` 返回 `Bool`，可与行条件组合，例如 `filter(a.active == True || exists(...))`。若整体为 `Option(Bool)`，须显式处理空值。每个对端只在自己的谓词内可见。可空对端谓词用 `deny_none(条件)` 将空视为不匹配，或用 `allow_none(条件)` 将空视为匹配。没有对端时，`exists` 仍为假。
 
 对端谓词可嵌套 `exists`。例如 `exists(R, a, b, deny_none(b.active == True) && exists(S, b, c, c.name == "A"))` 要求同一条 b 同时满足自身条件与关联条件。内层必须关联外层对端。
 
@@ -24,22 +34,22 @@ query_remote! 通过 from 引入模型源，用 `from(公开Dataset符号).as!(a
 
 ```dari
 data matched = query_remote! {
-    let item = from(demo::Item);
-    let group = from(demo::Group);
-    item |> filter(exists(demo::relations::item_of_group, item, group, group.name == "A"))
+    let item = from(demo::Item::SOURCE);
+    let group = from(demo::Group::SOURCE);
+    item |> filter(exists(demo::ITEM_OF_GROUP, item, group, group.name == "A"))
          |> group_by({}) |> project({total: count()})
 };
 ```
 
 ```dari
 data rows = query_remote! {
-    let linked = from(demo::Items).as!(a)
-        |> connect(deny_none(demo::relations::item_of_group)).as!(b);
+    let linked = from(demo::Item::SOURCE).as!(a)
+        |> connect(deny_none(demo::ITEM_OF_GROUP)).as!(b);
     let output = linked |> project({item:a.name,group:b.name});
     output |> order_by(asc(output.item)) |> top(10)
 };
 ```
 
-按最新采样筛选明细时，分别从采样和明细数据集出发，两边都投影宿主的同一种身份。采样分支用 `top_per` 按宿主选最新行，再筛选阈值，把完整的命中集合交给明细分支的 `semi_join`。若还要展示采样值，用 `inner_join` 关联每个宿主至多一行的命中集合。在最终明细上排序和限行。若最新采样为空且应排除该实体，在阈值比较上用 `unwrap_or(False)`。
+按最新采样筛选明细时，分别从采样和明细数据集出发，两边都投影宿主的同一种身份。采样分支用 `top_per` 按宿主选最新行，再筛选阈值，把完整的命中集合交给明细分支的 `filter(exists(selected))`。若还要展示采样值，用 `connect(deny_none(selected))` 关联每个宿主至多一行的命中集合。在最终明细上排序和限行。若最新采样为空且应排除该实体，在阈值比较上用 `unwrap_or(False)`。
 
 统计每个实体的关联记录数并保留零值时，从关联记录出发按实体身份分组计数，再把这份计数结果左连回实体台账。在后续 `project` 保留实体身份，对右侧可空计数使用 `joined.n |> unwrap_or(0)`。

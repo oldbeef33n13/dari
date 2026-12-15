@@ -4,7 +4,7 @@
 
 ```dari
 data ranked = query_remote! {
-    let rows = from(demo::Items).as!(a);
+    let rows = from(demo::Item::SOURCE).as!(a);
     let filtered = rows |> filter(a.category == demo::Category::A);
     let grouped = filtered |> group_by(a);
     let output = grouped |> project({label:grouped.name,value:count()});
@@ -27,4 +27,4 @@ let rows = g |> project({id: g.owner.id, name: g.owner.name, kind: g.kind, n: co
 
 已从关联目标节点取得类型化身份时，直接投影并复用该身份作为后续筛选参数，无需另查源节点的引用字段。例如 `data selected_id = map_opt(top, $.item_id);`，随后在已关联的 item 节点上使用 `filter((item.id == selected_id) |> unwrap_or(False))`。源引用与目标身份由 Relation 连接，不自动获得相同的分组权限；可选关联未匹配时，多个不同源引用可能对应同一个空目标。分类、身份和记录粒度依据模型契约区分。
 
-结果已经投影出身份和来源域时，可用 `rows |> lookup_identity(rows.id, rows.domain, "label")` 补展示名称。两列须是完整的结果键，且能沿同一来源的投影和分组追溯到模型发布的解析身份及其所属域。由多个候选目标唯一匹配得到的身份也可补名，模型须为各目标声明名称列。补名保留输入行数和已有排序，查不到时名称为空。若名称参与排序，先补名再排序和限行。名称仅用于展示时，可以先排名再补名。远端最终结果仍须证明有界。
+结果已经投影出身份和来源域时，可用 `rows |> lookup_identity(rows.id, rows.domain, "label")` 补展示名称。明细或分组结果中同一身份可出现多次。两列须追溯到同一绑定发布的解析身份或公共实体键。公共实体的每个分类须有唯一的台账名称映射。由多个候选目标唯一匹配得到的身份也可补名，模型须为各目标声明名称列。补名保留输入行数和已有排序，查不到时名称为空。若名称参与排序，先补名再排序和限行。名称仅用于展示时，可以先排名再补名。远端最终结果仍须证明有界。

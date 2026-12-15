@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {discoverConcepts,renderConcepts} from '../packages/dari-model/src/concept-knowledge.ts';
 import {type SemanticGraph} from '../packages/dari-model/src/knowledge-graph.ts';
-import {readAbstractDatasetUnions} from '../packages/dari-model/src/abstract-dataset-unions.ts';
+import {readUnionSets} from '../packages/dari-model/src/abstract-dataset-unions.ts';
 import {readReferences} from '../packages/dari-model/src/reference-contracts.ts';
 import {readPoints} from '../packages/dari-model/src/point-knowledge.ts';
 import {routePoints} from '../packages/dari-model/src/point-navigation.ts';
@@ -27,7 +27,7 @@ const graph:SemanticGraph={
   relations:{reference:{from_dataset:'datasets/inventory',to_dataset:'datasets/other',cardinality:{from:'Many0',to:'Optional'}}}
 };
 const hasDataset=(id:string)=>Object.hasOwn(graph.datasets,id);
-graph.abstractDatasetUnions=readAbstractDatasetUnions([{
+graph.abstractDatasetUnions=readUnionSets([{
   id:'demo::DeviceBase::ALL',all:'demo::DeviceBase::ALL',rowType:'demo::DeviceBase',names:['device'],
   datasets:['inventory'],description:'当前设备台账'
 }],hasDataset);
@@ -40,6 +40,7 @@ const data=discoverConcepts(graph,{queries:[
   {entity:'???',member:['???']},
   {entity:'network'}
 ]});
+assert.deepEqual(data, JSON.parse(JSON.stringify(data)));
 for(const query of data.queries.slice(0,4)){
   assert(query.results.some(r=>r.dimensions.includes('datasets/sample/dimensions/device_cpu_sample')));
   assert(!query.results.some(r=>r.name==='mem_usage'));

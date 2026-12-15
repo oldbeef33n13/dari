@@ -1,3 +1,4 @@
+import {provesGrain} from './grain-proof.ts';
 import {policyCatalog,policyLabel,stateDescription,type Binding,type LeafBinding,type StatePolicy} from './business-policy.ts';
 import {parseOnlinePolicy,describeOnline,legacyMatches,legacyEligible,type OnlinePolicy} from './online-policy.ts';
 import {planScore,planRelated,discoverRelated,discoverInventory,type RelatedGoal} from './related-queries.ts';
@@ -115,7 +116,7 @@ function render(plan: Plan, label: string, tenant: string, intermediates: Plan[]
     let v=from(${scope});
     let sites=all |> filter(exists(${group_scope.symbol},all,v,v.${scope_key} == ${tenantId}))
         |> project({id:all.${group_key},name:all.site_name});
-    let paired=sites |> left_join(c,sites.id == c.site);
+    let paired=sites |> connect(allow_none(c));
     let result=paired |> project({site:paired.id,name:paired.name,${outputs.join(',')}});
     result |> order_by(asc(result.site)) |> truncate(${pageSize})
 };
@@ -337,7 +338,7 @@ function proveContributors(backend:Backend, plan:Plan, detail:string, columns:st
   try {
     const result = check(detail,backend.checker,backend.options).bindings.get('rows')?.result;
     const keys = ['site',...plan.identity.map((_,i)=>'key'+i)];
-    if (result?.maxRows!==pageSize || result.keyColumns?.join(',')!==keys.join(',')) {
+    if (result?.maxRows!==pageSize || !provesGrain(result,keys,keys.slice(1))) {
       return;
     }
     const actions:Action[]=[];

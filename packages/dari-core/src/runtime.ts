@@ -89,15 +89,15 @@ export function decodeTableRows(name:string,fields:Record<string,Type>,bound:num
 // A calendar day is stored as the UTC instant of local midnight. Follow just
 // the checked X projection through regroup keys, including device/day means.
 function dayZoneParameter(intent:IntentType,key:string):number|undefined{
- if(intent.pair)return;
+ if(intent.source.kind==='scan'&&intent.source.pair)return;
  const projection=intent.steps.findLast(step=>step.kind==='project')?.value;
  if(projection?.kind!=='record')return;
  const field=projection.fields[key];
  if(field?.kind==='calendar_bucket'&&field.unit==='Day'&&field.timeZone.kind==='parameter')return field.timeZone.index;
- if(!intent.regroup||intent.branches?.length!==1||field?.kind!=='output')return;
+ if(intent.source.kind!=='regroup'||field?.kind!=='output')return;
  const group=intent.steps.find(step=>step.kind==='group_by')?.value;
  const input=group?.kind==='record'?group.fields[field.name]:undefined;
- if(input?.kind==='output')return dayZoneParameter(intent.branches[0],input.name);
+ if(input?.kind==='output')return dayZoneParameter(intent.source.inputs[0],input.name);
 }
 
 export type AnswerChart={id:string} & ((LineChartData & {kind?:'line'}) |
@@ -127,9 +127,64 @@ export type TableSource={
  scales?:Record<string,NonNullable<Type['presentation']>>;
  total:number;original:string;
 };
-export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{tableStatistics?:boolean;locale?:'zh-CN'|'en-US';context?:unknown;clientTimeZoneStatus?:unknown;contextContractId?:string;model?:ModelExecutionPort;onLine?:(source:LineSource)=>void;onLineBlock?:(source:LineSource,chartId:string)=>void;onCategory?:(source:CategorySource)=>void;onTable?:(source:TableSource)=>void;bindParameters?:(name:string,values:unknown[])=>unknown[]}={}){
+type Execution = {tableStatistics?:boolean;locale?:'zh-CN'|'en-US';context?:unknown;clientTimeZoneStatus?:unknown;contextContractId?:string;model?:ModelExecutionPort;onLine?:(source:LineSource)=>void;onLineBlock?:(source:LineSource,chartId:string)=>void;onCategory?:(source:CategorySource)=>void;onTable?:(source:TableSource)=>void;bindParameters?:(name:string,values:unknown[])=>unknown[]};
+
+export function resolve(p:Program,inputs:Record<string,unknown>={},execution:Execution={}){
+ return runtime(p,inputs,execution).renderAnswer();
+}
+
+export class DeferredParameter {
+ readonly sources:string[];
+ constructor(sources:string[]){this.sources=sources;}
+}
+
+// Follow scalar aliases to the remote results or missing inputs they consume.
+// Stop at the query boundary: dependencies of each query have their own section.
+function parameterSources(p:Program,node:Node,inputs:Record<string,unknown>){
+ const sources=new Set<string>();
+ const visited=new Set<string>();
+ function visit(n:Node,locals:Set<string>){
+  if(n.k==='ref' && !n.enumVariant){
+   const name=n.path[0];
+   if(locals.has(name)||visited.has(name))return;
+   visited.add(name);
+   const binding=p.bindings.get(name);
+   if(!binding)return;
+   if(binding.kind==='model'||(binding.ast.name==='input'&&!Object.hasOwn(inputs,name)))sources.add(name);
+   else visit(binding.ast,new Set());
+   return;
+  }
+  if(n.k==='do'){
+   const scope=new Set(locals);
+   for(const b of n.bindings){visit(b.value,scope);scope.add(b.name);}
+   visit(n.result,scope);
+   return;
+  }
+  for(const child of n.args??n.items??[])visit(child,locals);
+  for(const field of n.fields??[])visit(field.value,locals);
+  if(n.k==='binary'){visit(n.left,locals);visit(n.right,locals);}
+  if(n.k==='unary')visit(n.value,locals);
+ }
+ visit(node,new Set());
+ return [...sources];
+}
+
+// Evaluate first so a known lazy branch does not create a deferred parameter.
+export function queryParameters(p:Program,inputs:Record<string,unknown>,context:unknown){
+ const evaluator=runtime(p,inputs,{context,contextContractId:p.contextContractId},true);
+ return (nodes:Node[])=>nodes.map(node=>{
+  try{return evaluator.value(node);}
+  catch(error){
+   if(!(error instanceof DeferredParameter))throw error;
+   const sources=parameterSources(p,node,inputs);
+   return sources.length?new DeferredParameter(sources):error;
+  }
+ });
+}
+
+function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,parametersOnly=false){
  const model=execution.model;
- if(p.model&&(!model||model.contractId!==p.modelContractId||model.implementationId!==p.modelImplementationId||p.model.contractId!==p.modelContractId||p.model.implementationId!==p.modelImplementationId))throw Error(renderDiagnostics(p.source,[{at:0,message:'Model contract changed; check the plan again',stage:'runtime',code:'stale-model-proof',reason:'当前模型身份或实现与检查时不同，已有查询证明不能复用',suggestion:'对同一稿件重新执行检查，再提交；不要修改业务口径或放宽类型'}],'SubmitFailed'));
+ if(!parametersOnly&&p.model&&(!model||model.contractId!==p.modelContractId||model.implementationId!==p.modelImplementationId||p.model.contractId!==p.modelContractId||p.model.implementationId!==p.modelImplementationId))throw Error(renderDiagnostics(p.source,[{at:0,message:'Model contract changed; check the plan again',stage:'runtime',code:'stale-model-proof',reason:'当前模型身份或实现与检查时不同，已有查询证明不能复用',suggestion:'对同一稿件重新执行检查，再提交；不要修改业务口径或放宽类型'}],'SubmitFailed'));
  if(p.contextContractId!==execution.contextContractId)throw Error(renderDiagnostics(p.source,[{at:0,message:'Context contract changed; check the plan again',stage:'runtime',code:'stale-context-proof',reason:'当前 context 的类型契约与检查时不同',suggestion:'确认上下文契约后重新检查同一稿件，再提交'}],'SubmitFailed'));
  const context=execution.context;
  validateClientTimeZone(p,context,execution.clientTimeZoneStatus,'submit');
@@ -288,6 +343,7 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{ta
  function binding(name:string):any {
   const saved=scopes;scopes=[];
   try{return globalBinding(name);}catch(error){
+   if(error instanceof DeferredParameter)throw error;
    const message=(error as Error).message,b=p.bindings.get(name);
    if(!b||/^(SubmitFailed|CheckFailed)\n/.test(message))throw error;
    const contract=/Model (transform contradicts|result exceeds|result Schema does not match)|projection does not match|contract changed|no such function:|Unsupported SQL (function|expression)/i.test(message);
@@ -301,6 +357,8 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{ta
  }
  function globalBinding(name:string):any {
   if(cache.has(name))return cache.get(name);const b=p.bindings.get(name)!;let v:any;
+  if(parametersOnly && b.kind==='model')throw new DeferredParameter([name]);
+  if(parametersOnly && b.ast.k==='call' && b.ast.name==='input' && !Object.hasOwn(inputs,name))throw new DeferredParameter([name]);
   if(b.kind==='model'){v=remote(name);if(b.type.kind==='option')v=v.length?{tag:'Some',value:v[0]}:{tag:'None'};}
   else if(b.ast.k==='call'&&b.ast.name==='input'){try{v=convert(b.type,inputs[name],'parse');}catch(e){throw Error('Invalid input '+name+': '+(e as Error).message);}}
   else if(b.kind==='tree'){const previous=dataScope;dataScope=name===p.answer?'answer':'reports/'+name;try{v=render(b.ast.root);}finally{dataScope=previous;}}
@@ -365,19 +423,19 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{ta
    return target;
   }
   if(n.checkedValueLabels){
-   spec.value_labels=Object.fromEntries(Object.entries(n.checkedValueLabels).map(([key,config])=>{
-    const {entries,fallback,labelColumns}=config as {entries:Node;fallback?:Node;labelColumns?:string[]};
+   spec.value_labels={...spec.value_labels,...Object.fromEntries(Object.entries(n.checkedValueLabels).map(([key,config])=>{
+    const {entries,fallback,keyColumn='value',labelColumns}=config as {entries:Node;fallback?:Node;keyColumn?:string;labelColumns?:string[]};
     const rows=labelColumns?binding(entries.path[0]):entries.items.map((entry:Node)=>Object.fromEntries(
      entry.fields.map((field:Node)=>[field.name,value(field.value)])));
     const labels=new Map<unknown,string>();
     for(const row of rows){
-     const input=row.value;
+     const input=row[keyColumn];
      const labelKey=input&&typeof input==='object'&&typeof input.tag==='string'?display(input):input;
      if(labels.has(labelKey))throw Error('Duplicate display label key for '+key);
      labels.set(labelKey,labelColumns?labelColumns.map(column=>row[column]).join(' / '):row.label);
     }
     return [key,{fallback:fallback?value(fallback):undefined,entries:[...labels]}];
-   }));
+   }))};
   }
   const name=n.attrs.find((a:Node)=>a.name==='data')?.value.path[0];
   const source=p.bindings.get(name);
@@ -457,7 +515,7 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{ta
  }
  function renderChart(n:Node):import('./host.ts').FigureOutput {
   const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));const ref=(key:string)=>a[key].path[0];
-  const limit=presentationLimit(n.name);
+  const limit=presentationLimit(n.name,!!p.bindings.get(ref('data'))?.pivot);
   for(const key of ['data','nodes'])if(a[key]){const b=p.bindings.get(ref(key));if(b?.result?.maxRows===undefined||b.result.maxRows>limit||(!b.pivot&&binding(ref(key)).length>limit))throw Error('Presentation requires a proven and actual bound <= '+limit);}
   const withTotal=(figure:import('./host.ts').FigureOutput,pivotRows?:number):import('./host.ts').FigureOutput=>{
    if(figure.kind!=='table')return figure;
@@ -661,7 +719,10 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{ta
   }
   const s=children();return /^h[123]$/.test(n.name)?'#'.repeat(Number(n.name[1]))+' '+s:n.name==='strong'?'**'+s+'**':n.name==='em'?'*'+s+'*':s;
  }
+ function renderAnswer(){
  const answer=binding(p.answer);const dataDocument=['answer',...includedReports].flatMap(scope=>{const values=valueSections.get(scope);return [...(dataSections.get(scope)??[]),...(values?.length?['## '+scope.replace(/^reports\//,'report/')+'/values\n\n'+values.join('\n')]:[])];}).join('\n\n');
  return {answer,artifacts,queries,dataDocument,deliveryId:runId,...(interactionChart?{interactionChart}:{}),
   interactionCharts,values:Object.fromEntries([...cache].filter(([name])=>!p.bindings.get(name)?.internal))};
+ }
+ return {renderAnswer,value};
 }

@@ -1,10 +1,11 @@
+import {datasetKeys} from './dataset.ts';
 import {Fault,type Node} from './syntax.ts';
 import {findDataset,type ModelCheckPort} from './model.ts';
 
 // Materialize the needed members inside the remote plan. The ranking must
 // run before later joins, even when a join filters or multiplies the rows.
 export function lowerNodeRanking(query:Node,model:ModelCheckPort):Node {
- if(query.branches||query.start.k!=='ref')return query;
+ if(query.input||query.start.k!=='ref')return query;
  const steps:Node[]=query.steps;
  const index=steps.findIndex(s=>['top_per','truncate_per','project','group_by'].includes(s.name));
  const rank=steps[index];
@@ -46,11 +47,22 @@ export function lowerNodeRanking(query:Node,model:ModelCheckPort):Node {
   if(v.k==='array')return {...v,items:v.items.map(rewrite)};
   return v;
  }
- const ranked=rewrite(rank);
+ let ranked=rewrite(rank);
+ const partition=rank.args[0];
+ if(partition?.k==='ref'&&partition.path.length===1&&active.has(partition.path[0])){
+  const name=partition.path[0];
+  const symbol=bindings.get(name)?.value.args[0].path[0];
+  const union=model.abstractDatasetUnions?.get(symbol);
+  const keys=datasetKeys(union)??findDataset(model,symbol)?.identityKeys;
+  if(!keys?.length)throw new Fault(rank.name+' requires a published subject or identity. Specify partition columns explicitly',partition.at);
+  const fields=keys.map(key=>({k:'field',name:key,at:partition.at,value:{...partition,path:[name,key]}}));
+  ranked.args[0]=rewrite({k:'object',fields,at:partition.at});
+ }
  const leaf=():Node=>({...query,bindings:[...active].map(name=>bindings.get(name)),steps:[...prefix,inputs.projection]});
- let plan:Node={...query,bindings:[],regroup:true,branches:[leaf()],steps:[ranked]};
+ let plan:Node={...query,bindings:[],input:{kind:'regroup',inputs:[leaf()]},steps:[ranked]};
  let projected=false;
- for(const step of steps.slice(index+1)){
+ for(let i=index+1;i<steps.length;i++){
+  const step=steps[i];
   if(projected){plan.steps.push(step);continue;}
   if(step.name==='connect'){
    if(counted)throw new Fault('connect may change the rows counted by truncate_per. Use top_per before connect',step.at);
@@ -79,9 +91,26 @@ export function lowerNodeRanking(query:Node,model:ModelCheckPort):Node {
    const edge={...step,args:[required,a,b]};
    const branch={...query,start:many?peer:anchor,bindings:[binding,bindings.get(other)],steps:[edge,right.projection]};
    const join={...step,name:'identity_join',mode:rel.name==='allow_none'?'expand_optional':'expand',keys};
-   plan={...query,bindings:[],regroup:true,branches:[plan,branch],steps:[join]};
+   plan={...query,bindings:[],input:{kind:'identity_join',inputs:[plan,branch]},steps:[join]};
+   // A matched endpoint can supply an aligned row along with the anchor key.
+   // Project away the join keys only after expanding the ranked rows.
+   const alignment=steps[i+1];
+   const outputStep=steps[i+2];
+   if(alignment?.unionAlignment&&alignment.current?.path[0]===other&&outputStep?.name==='project'){
+    if(rel.name==='allow_none')throw new Fault('Union alignment requires a matched endpoint; the selected node can be absent',alignment.at);
+    const fields=outputStep.args[0].fields.map((field:Node)=>{
+     if(field.value.k!=='ref'||field.value.path.length!==2)
+      throw new Fault('Expected a common member of the aligned endpoint',field.value.at);
+     return {...field,value:right.add(field.value)};
+    });
+    branch.steps.splice(1,0,alignment);
+    plan.steps.push({...outputStep,args:[{...outputStep.args[0],fields}]});
+    projected=true;
+    i+=2;
+   }
    continue;
   }
+  if(step.unionAlignment)throw new Fault('union_all! requires a proven aligned row after ranking',step.at);
   if(step.name!=='filter'&&step.name!=='project')
    throw new Fault('Expected a row projection before '+step.name+' after '+rank.name,step.at);
   const next=rewrite(step);

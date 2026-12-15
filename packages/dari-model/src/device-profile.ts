@@ -9,11 +9,11 @@ export type ProfileSelection={domain:keyof typeof domains;id:string;tenant:strin
 // Each address comes from an authenticated detail result. Storage samples can
 // belong to either a storage array or a fibre channel switch.
 const kinds={
- NETWORK_DEVICE:['id','NetworkDeviceById','device_name','manufacturer','product_name','网络设备'],
- STORAGE_DEVICE:['id','StorageById','name','manufacturer','product_model','存储设备'],
- FC_SWITCH:['id','FcSwitchById','name','manufacturer','product_model','光纤交换机'],
- SERVER_DEVICE:['id','ServerById','name','manufacturer','product_name','服务器'],
- PON_DEVICE:['id','PonElementById','pon_name','manufacturer','product_name','PON 网元']
+ NETWORK_DEVICE:['NetworkDevice::SOURCE','id','NetworkDeviceById','device_name','manufacturer','product_name','网络设备'],
+ STORAGE_DEVICE:['StorageDevice::SOURCE','id','StorageById','name','manufacturer','product_model','存储设备'],
+ FC_SWITCH:['FcSwitch::SOURCE','id','FcSwitchById','name','manufacturer','product_model','光纤交换机'],
+ SERVER_DEVICE:['ServerDevice::SOURCE','id','ServerById','name','manufacturer','product_name','服务器'],
+ PON_DEVICE:['PonDevice::SOURCE','id','PonElementById','pon_name','manufacturer','product_name','PON 网元']
 } as const;
 const domains={
  network:['NETWORK_DEVICE'],storage:['STORAGE_DEVICE','FC_SWITCH'],
@@ -39,7 +39,7 @@ type DeviceScope={kind?:string;tenant?:string};
 export function alarmScope({tenant,kind}:DeviceScope,row:'r'|'events'){
  if(kind!==undefined&&!resourceKinds.has(kind))throw Error('Invalid alarm scope');
  return {
-  nodes:tenant?'let t=from(ic::TENANT);':'',
+  nodes:tenant?'let t=from(ic::Tenant::SOURCE);':'',
   join:tenant?`|> connect(deny_none(ic::ALARM_BELONGS_TO_TENANT),a,t)
      |> filter(t.tenant_id == ic::TenantById(${JSON.stringify(tenant)}))`:'',
   filter:kind?`|> filter((${row}.kind == ic::ResourceKind::${kind}) |> unwrap_or(False))`:''
@@ -54,20 +54,21 @@ export function inventoryProfile(backend:Integration,selection:InventorySelectio
  // A DeviceBase address was proved on the visible result page. Its common
  // identity type exists after the per-dataset cast, not on the source rows.
  // Apply the identity filter there, before limiting the checked result.
+ const deviceId=deviceIdentity(id);
  const withSite=collect?site!==false:site,withTenant=!!collect||tenantInfo;
  const related=`${withSite?',site:s.site_name':''}${withTenant?',org:t.tenant_name':''}
        ${collect&&withSite?',sid:s.site_id,site_tenant:s.tenant_id':''}${collect?',tid:t.tenant_id':''}`;
  const source=`data lookup=query_remote! {
    let d=from_union!(ic::DeviceBase,ic::DeviceBase::ALL);
-   ${withSite?'let s=from(ic::SITE);':''}
-   ${withTenant?'let t=from(ic::TENANT);':''}
+   ${withSite?'let s=from(ic::Site::SOURCE);':''}
+   ${withTenant?'let t=from(ic::Tenant::SOURCE);':''}
    let rows=d
     ${scope.kind?'|> filter(d.resource_kind == ic::ResourceKind::'+scope.kind+')':''}
     ${withSite?'|> connect(allow_none(ic::DEVICE_BELONGS_TO_SITE),d,s)':''}
     ${withTenant?'|> connect(allow_none(ic::DEVICE_BELONGS_TO_TENANT),d,t)':''}
     |> project({id:d.device_id,name:d.name,kind:d.resource_kind,role:d.resource_class,status:d.unified_status,
        ip:d.ip,brand:d.vendor,product:d.model${related}});
-   rows |> filter(rows.id == ic::DeviceById(${JSON.stringify(id)})) |> order_by(asc(rows.id)) |> top(2)
+   rows |> filter(rows.id == ${deviceId}) |> order_by(asc(rows.id)) |> top(2)
   };
   answer tree! { Answer [ Table(data=lookup,spec={columns:[$.name]}) ] };`;
  const p=check(source,backend.checker,backend.options);
@@ -76,10 +77,10 @@ export function inventoryProfile(backend:Integration,selection:InventorySelectio
  // a display name or any identifier supplied by the browser.
  const scoped=alarmScope(scope,'events');
  const current=alarms?check(`data latest=query_remote! {
-   let a=from(ic::CURRENT_ALARM);${scoped.nodes}
+   let a=from(ic::CurrentAlarm::SOURCE);${scoped.nodes}
    let events=a ${scoped.join} |> project({id:a.main_device_id,kind:a.resource_kind,
        alarm:a.alarm_name,at:a.alarm_occur_utc_raw,csn:a.alarm_csn});
-   events |> filter((events.id == ${JSON.stringify(id)}) |> unwrap_or(False)) ${scoped.filter}
+   events |> filter((events.id == ${deviceId}) |> unwrap_or(False)) ${scoped.filter}
      |> order_by(desc(events.at),desc(events.csn)) |> truncate(3)
   };
   answer tree! { Answer [ Table(data=latest,spec={columns:[$.alarm]}) ] };`,
@@ -122,8 +123,8 @@ export function alarmProfile(backend:Integration,selection:AlarmSelection,prepar
  if(!Number.isSafeInteger(csn)||String(csn)!==selection.id||Object.keys(selection).some(k=>k!=='domain'&&k!=='id'))
   throw Error('Invalid alarm address');
  const source=`data lookup=query_remote! {
-   let a=from(ic::CURRENT_ALARM);
-   ${collect?'let s=from(ic::SITE); let t=from(ic::TENANT);':''}
+   let a=from(ic::CurrentAlarm::SOURCE);
+   ${collect?'let s=from(ic::Site::SOURCE); let t=from(ic::Tenant::SOURCE);':''}
    let events=a |> filter(a.alarm_csn == ${csn})
       ${collect?'|> connect(allow_none(ic::ALARM_SITE_REFERENCE),a,s) |> connect(allow_none(ic::ALARM_BELONGS_TO_TENANT),a,t)':''}
       |> project({csn:a.alarm_csn,name:a.alarm_name,severity:a.alarm_severity,
@@ -174,7 +175,7 @@ export function profileQuery(backend:Integration,selection:ProfileSelection,prep
  if(!label(id)||!label(tenant)||typeof domain!=='string'||!Object.hasOwn(domains,domain))throw Error('Invalid device address');
  const matches=[];
  for(const dataset of domains[domain]){
-  const [key,ctor,name,brand,product,kind]=kinds[dataset];
+  const [symbol,key,ctor,name,brand,product,kind]=kinds[dataset];
   const server=dataset==='SERVER_DEVICE';
   const extra=server?'ip:k.ip_address,location:k.location,bios:k.bios_version':
    dataset==='PON_DEVICE'?'ip:k.ip_address,os:k.ne_os_version,role:k.pon_class':'location:k.location,os:k.ne_os_version';
@@ -183,7 +184,7 @@ export function profileQuery(backend:Integration,selection:ProfileSelection,prep
   const identity=`ic::${ctor}(${JSON.stringify(id)})`;
   // Constant field list, typed literal values and mandatory tenant relation.
   const source=`data lookup=query_remote! {
-    let linked=from(ic::${dataset}).as!(k)
+    let linked=from(ic::${symbol}).as!(k)
       |> connect(deny_none(ic::${server?'SERVER':dataset}_BELONGS_TO_TENANT)).as!(t);
     let details=linked
       ${server?'':`|> filter(k.${key} == ${identity})`}
@@ -214,3 +215,5 @@ export function profileQuery(backend:Integration,selection:ProfileSelection,prep
  if(matches.length!==1)throw Error('No unique device');
  return matches[0];
 }
+
+export function deviceIdentity(id:string){return `ic::DeviceById(${JSON.stringify(id)})`;}

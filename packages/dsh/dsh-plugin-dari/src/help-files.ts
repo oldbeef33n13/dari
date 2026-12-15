@@ -8,7 +8,10 @@ import grouping from './help/remote-grouping.md';
 import identity from './help/remote-identity.md';
 import relations from './help/remote-relations.md';
 import results from './help/remote-results.md';
-import union from './help/remote-union.md';
+import binding from './help/let-binding.md';
+import workWithNone from './help/work-with-none.md';
+import dataset from './help/dataset.md';
+import unionSet from './help/union-set.md';
 import remoteTime from './help/remote-time.md';
 import time from './help/time.md';
 import nullBounds from './help/dari-null-bounds.md';
@@ -28,6 +31,7 @@ export function isManualId(id: string): boolean {
 }
 
 export function canonicalManualId(id: string): string {
+  if (id === 'help::REMOTE_UNION' || id === 'help/remote-union') return 'help::UNIONSET';
   if (id.startsWith('help/operators/')) return 'ops::' + id.slice('help/operators/'.length);
   if (/^help\/figures\/[A-Z]/.test(id)) return 'figures::' + id.slice('help/figures/'.length);
   if (/^help\/[a-z]+(?:[/-][a-z]+)*$/.test(id)) {
@@ -40,11 +44,14 @@ export function createManuals(): ReadonlyMap<string, Manual> {
   const files = {
     'help::RULES': rules,
     'help::WORK_METHODS': workflow,
+    'help::LET_BINDING': binding,
+    'help::WORK_WITH_NONE': workWithNone,
+    'help::DATASET': dataset,
+    'help::UNIONSET': unionSet,
     'help::REMOTE_GROUPING': grouping,
     'help::REMOTE_IDENTITY': identity,
     'help::REMOTE_RELATIONS': relations,
     'help::REMOTE_RESULTS': results,
-    'help::REMOTE_UNION': union,
     'help::REMOTE_TIME': remoteTime,
     'help::TIME': time,
     'help::NULL_BOUNDS': nullBounds,

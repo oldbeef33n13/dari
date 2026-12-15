@@ -6,34 +6,34 @@ import type {Address,Backend,Display,NavDetail,NavLink} from './navigation-types
 // checked identity. No browser field, label or relation enters the query.
 type Entity={data:string;key:string;ctor:string;name:string;type:string;fields?:Record<string,string>};
 const entities:Record<string,Entity>={
- NetworkDevice:{data:'NETWORK_DEVICE',key:'id',ctor:'NetworkDeviceById',name:'device_name',type:'网络设备'},
- Server:{data:'SERVER_DEVICE',key:'id',ctor:'ServerById',name:'name',type:'服务器'},
- Storage:{data:'STORAGE_DEVICE',key:'id',ctor:'StorageById',name:'name',type:'存储设备'},
- FcSwitch:{data:'FC_SWITCH',key:'id',ctor:'FcSwitchById',name:'name',type:'FC 交换机'},
- PonElement:{data:'PON_DEVICE',key:'id',ctor:'PonElementById',name:'pon_name',type:'PON 网元'},
- terminal:{data:'TERMINAL_DEVICE',key:'res_id',ctor:'TerminalById',name:'name',type:'终端',
+ NetworkDevice:{data:'NetworkDevice::SOURCE',key:'id',ctor:'NetworkDeviceById',name:'device_name',type:'网络设备'},
+ Server:{data:'ServerDevice::SOURCE',key:'id',ctor:'ServerById',name:'name',type:'服务器'},
+ Storage:{data:'StorageDevice::SOURCE',key:'id',ctor:'StorageById',name:'name',type:'存储设备'},
+ FcSwitch:{data:'FcSwitch::SOURCE',key:'id',ctor:'FcSwitchById',name:'name',type:'FC 交换机'},
+ PonElement:{data:'PonDevice::SOURCE',key:'id',ctor:'PonElementById',name:'pon_name',type:'PON 网元'},
+ terminal:{data:'TerminalDevice::SOURCE',key:'res_id',ctor:'TerminalById',name:'name',type:'终端',
   fields:{status:'运行状态',ip:'IP 地址',ipv6:'IPv6 地址',mac:'MAC 地址',os_name:'操作系统',vendor:'厂商',model:'型号',
    serial_number:'序列号',access_if_name:'接入接口',access_resolution:'接入状态',vlan_id:'VLAN ID'}},
- port:{data:'NETWORK_PORT',key:'port_id',ctor:'PortById',name:'port_name',type:'网络端口',
+ port:{data:'NetworkPort::SOURCE',key:'port_id',ctor:'PortById',name:'port_name',type:'网络端口',
   fields:{port_index:'端口序号',port_oper_status:'运行状态',admin_state:'管理状态',port_occupancy:'占用情况',
    port_interface_type:'接口类型',ip_address:'IP 地址',if_phys_address:'物理地址',bandwidth:'带宽',duplex_mode:'双工模式',alias:'端口描述'}},
- link:{data:'PHYSICAL_LINK',key:'physical_link_id',ctor:'PhysicalLinkById',name:'physical_link_name',type:'物理链路',
+ link:{data:'PhysicalLink::SOURCE',key:'physical_link_id',ctor:'PhysicalLinkById',name:'physical_link_name',type:'物理链路',
   fields:{physical_link_status:'链路状态',physical_link_type:'链路类型',physical_link_direction:'方向',speed:'速率',
    physical_link_a_ne_name:'A 端设备',a_port_name:'A 端端口',physical_link_a_ne_ip:'A 端 IP',
-   physical_link_z_ne_name:'Z 端设备',physical_link_z_port_name:'Z 端端口',z_ne_ip:'Z 端 IP'}},
- frame:{data:'NETWORK_FRAME',key:'frame_dn',ctor:'FrameByDn',name:'frame_name',type:'机框',
+   physical_link_z_ne_name:'Z 端设备',z_port_name:'Z 端端口',z_ne_ip:'Z 端 IP'}},
+ frame:{data:'NetworkFrame::SOURCE',key:'frame_dn',ctor:'FrameByDn',name:'frame_name',type:'机框',
   fields:{unified_running_status:'运行状态',admin_state:'管理状态',manufacturer:'厂商',soft_version:'软件版本',remark:'备注'}},
- slot:{data:'NETWORK_SLOT',key:'slot_id',ctor:'NetworkSlotById',name:'slot_name',type:'板卡',
+ slot:{data:'NetworkSlot::SOURCE',key:'slot_id',ctor:'NetworkSlotById',name:'slot_name',type:'板卡',
   fields:{unified_health_status:'健康状态',admin_status:'管理状态',manufacturer:'厂商',product_name:'产品名称',
    product_model:'型号',function_type:'功能类型',slot_is_daughter_card:'子卡',soft_version:'软件版本',hard_version:'硬件版本',sn:'序列号'}},
- optical:{data:'NETWORK_OPTICAL_MODULE',key:'network_optical_module_id',ctor:'NetworkOpticalModuleById',name:'if_name',type:'网络光模块',
+ optical:{data:'NetworkOpticalModule::SOURCE',key:'network_optical_module_id',ctor:'NetworkOpticalModuleById',name:'if_name',type:'网络光模块',
   fields:{vendor_name:'厂商',vendor_pn:'部件号',vendor_sn:'序列号',version:'版本'}},
- serverOptical:{data:'SERVER_OPTICAL_MODULE',key:'id',ctor:'ServerOpticalModuleById',name:'if_name',type:'服务器光模块',
+ serverOptical:{data:'ServerOpticalModule::SOURCE',key:'id',ctor:'ServerOpticalModuleById',name:'if_name',type:'服务器光模块',
   fields:{vendor_name:'厂商',serial_number:'序列号',part_number:'部件号',trans_type:'模块类型',channel_num:'通道数',
    oper_status:'运行状态',admin_status:'管理状态'}},
- serverPort:{data:'SERVER_PORT',key:'id',ctor:'ServerPortById',name:'name',type:'服务器端口',
+ serverPort:{data:'ServerPort::SOURCE',key:'id',ctor:'ServerPortById',name:'name',type:'服务器端口',
   fields:{port_type:'端口类型',link_status:'链路状态',mac_address:'MAC 地址'}},
- storagePort:{data:'STORAGE_PORT',key:'id',ctor:'StoragePortById',name:'name',type:'存储端口',
+ storagePort:{data:'StoragePort::SOURCE',key:'id',ctor:'StoragePortById',name:'name',type:'存储端口',
   fields:{port_type:'端口类型',health_status:'健康状态',running_status:'运行状态',connect_status:'连接状态',location:'位置',
    ip_address:'IP 地址',mac:'MAC 地址',speed:'速率',max_speed:'最高速率',wwn:'WWN'}},
 };
@@ -186,13 +186,13 @@ function related(backend:Backend,id:string,edge:Edge,prepare:boolean,display:Dis
 // relation in a single lookup. A missing or ambiguous endpoint stays text.
 function endpoint(backend:Backend,id:string,side:'A'|'Z',prepare:boolean,display:Display):NavLink[]{
  const result=query(backend,prepare,display,`
-  let l=from(ic::PHYSICAL_LINK);
-  let n=from(ic::NETWORK_DEVICE);
-  let f=from(ic::FC_SWITCH);
-  let s=from(ic::SERVER_DEVICE);
-  let p=from(ic::PON_DEVICE);
-  let d=from(ic::STORAGE_DEVICE);
-  let t=from(ic::NETWORK_PORT);
+  let l=from(ic::PhysicalLink::SOURCE);
+  let n=from(ic::NetworkDevice::SOURCE);
+  let f=from(ic::FcSwitch::SOURCE);
+  let s=from(ic::ServerDevice::SOURCE);
+  let p=from(ic::PonDevice::SOURCE);
+  let d=from(ic::StorageDevice::SOURCE);
+  let t=from(ic::NetworkPort::SOURCE);
   let items=l |> filter(l.physical_link_id == ic::PhysicalLinkById(${JSON.stringify(id)}))
    |> connect(allow_none(ic::PHYSICAL_LINK_${side}_DEVICE),l,n)
    |> connect(allow_none(ic::FC_SWITCH_AT_LINK_${side}_END),f,l)
@@ -236,7 +236,7 @@ export function topologyQuery(backend:Backend,selection:Address,prepare:boolean,
  const links=single.filter(([from])=>from===domain).flatMap(edge=>related(backend,id,edge,prepare,display));
  if(domain==='link')for(const side of ['A','Z'] as const){
   for(const entry of endpoint(backend,id,side,prepare,display)){
-   const member=entry.target.domain==='port'?(side==='A'?'a_port_name':'physical_link_z_port_name'):
+   const member=entry.target.domain==='port'?(side==='A'?'a_port_name':'z_port_name'):
     (side==='A'?'physical_link_a_ne_name':'physical_link_z_ne_name');
    const index=indices.get(member);
    if(index!==undefined&&record?.fields[index]?.value===entry.label)entry.fieldIndex=index;

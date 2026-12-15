@@ -1,9 +1,13 @@
 import {matchCount,referenceLines} from './reference-contracts.ts';
 import type {GroupingDimension} from "../../dari-core/src/model.ts";
-import {memberDirectory,type DirectoryMember} from './member-directory.ts';
+import {memberDirectory,memberRole,type DirectoryMember} from './member-directory.ts';
 import {isDeepStrictEqual} from 'node:util';
 import type {RenderBlock} from './host.ts';
 import type {readPoints} from './point-knowledge.ts';
+
+function dimensionLabel(dimension: GroupingDimension) {
+  return 'dimension '+dimension.name+' ['+dimension.keys.join(', ')+']';
+}
 
 function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], heading:string):string[]|undefined {
   const c=item.dari;
@@ -14,10 +18,13 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
   const lines:string[]=[];
   if(item.kind==='Dataset')return lines;
   if(item.kind==='Dimension'||item.kind==='Measure'){
-    lines.push('# '+item.kind.toLowerCase()+' '+name+': '+c.type);
+    const role=memberRole({kind:item.kind==='Measure'?'measure':'dimension',observation:c.observation});
+    lines.push('# '+role+' '+name+': '+c.type);
+    for(const dimension of c.dimensions??[])lines.push('# '+dimensionLabel(dimension));
+    if(!c.dimensions?.length && (c.capabilities?.groupable??facts.groupable))lines.push('# dimension '+name+' ['+name+']');
     if(item.kind==='Dimension'){
       const capabilities=c.capabilities;
-      for(const key of ['projectable','filterable','groupable']){
+      for(const key of ['projectable','filterable']){
         if((capabilities?(key==='filterable'?capabilities.filters.length>0:capabilities[key]):facts[key])===true)lines.push('# @'+key);
       }
       const ops=capabilities?.filters??facts.ops??facts.filters;
@@ -36,7 +43,7 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
       if(typeof facts[key]==='string')lines.push('# '+key+' = '+singleLine(facts[key]));
     }
   }else if(item.kind==='Type'&&c.cast){
-    for(const dimension of c.cast.dimensions)lines.push('dimension '+dimension.name+': '+dimension.type_name);
+    for(const dimension of c.cast.dimensions)lines.push('attribute '+dimension.name+': '+dimension.type_name);
     for(const measure of c.cast.measures)lines.push('measure '+measure.name+': '+measure.type_name);
     if(c.memberList){
       lines.push('全量成员清单 `'+c.memberList.symbol+'`');
@@ -103,7 +110,7 @@ ${manual.body}`);
         '`+ '+heading+'` 在 `from_union!` 中筛选实现成员，在 `union_all!` 中逐分支检查。`+ ?'+heading+'` 保留缺少能力的成员，其计数为空。'].join('\n'));
       continue;
     }
-    if(item.kind==='AbstractDatasetUnion'||item.kind==='AbstractDatasetUnionRelation'){
+    if(item.kind==='UnionSet'||item.kind==='UnionSetRelation'){
       const relations=(item.facts.relations??[]).flatMap((relation:{
         symbol:string;peer:string;peerSymbol?:string;description?:string;coverage:{dataset:string;symbol?:string;status:string}[]
       })=>{
@@ -114,12 +121,15 @@ ${manual.body}`);
             return members.length?['  - '+label+' '+members.map(member=>'`'+(member.symbol??member.dataset)+'`').join('、')]:[];
           })];
       });
-      if(item.kind==='AbstractDatasetUnionRelation'){
+      if(item.kind==='UnionSetRelation'){
+        const relation=item.facts.relations[0];
+        const endpoint=relation.peerSymbol??relation.peer;
         sections.push([`## ${heading}`,'',
+          '`'+item.facts.source+'` → `'+endpoint+'`。从集合执行 `connect(deny_none('+heading+')).as!(target)` 时，`target` 是 `'+endpoint+'`。',
           '从 `'+item.facts.source+'` 使用 `filter(exists('+heading+', 集合节点, 对端节点, 对端谓词))` 筛选。',
-          ...(item.facts.relations[0]?.cardinality?.to?.startsWith('Many')?['每行可匹配多个对端。用存在性筛选保留当前粒度。']:['对端至多匹配一行时，可用 `connect(allow_none('+heading+'), 集合节点, 对端节点)` 保留集合行，并投影对端字段。']),
+          ...(item.facts.relations[0]?.cardinality?.to?.startsWith('Many')?['每行可匹配多个对端。用存在性筛选保留当前粒度。']:['对端至多匹配一行时，可用 `connect(allow_none('+heading+')).as!(peer)` 保留集合行，并投影对端字段。']),
           item.facts.defaultScope
-            ?'从对端用 `connect(deny_none('+heading+')).as!(peer)` 展开 `'+item.facts.defaultScope+'`，每个匹配产生一行。'
+            ?'从 `'+endpoint+'` 反向用 `connect(deny_none('+heading+')).as!(peer)` 展开 `'+item.facts.defaultScope+'`，每个匹配产生一行。'
             :'从对端展开匹配的集合行用 `connect(deny_none('+heading+'), 集合节点, 对端节点)`，每个匹配产生一行。',
           ...relations].join('\n'));
         continue;
@@ -130,13 +140,16 @@ ${manual.body}`);
         const values=constantsByMember.map(fields=>fields.find(([field])=>field===name)?.[1]);
         if(values.every(value=>value!==undefined))coverage.push('`'+name+'` 有 '+new Set(values).size+' 个不同的成员常量值');
       }
-      sections.push([`## ${heading} · AbstractDatasetUnion`,'',
-        ...(item.facts.rowType?['`'+heading+' : AbstractDatasetUnion('+item.facts.rowType+')`','']:[]),
+      sections.push([`## ${heading} · UnionSet`,'',
+        ...(item.facts.rowType?['`'+heading+' : UnionSet('+item.facts.rowType+')`','']:[]),
         item.facts.all
           ?'全量查询使用 `from_union!('+item.facts.rowType+', '+item.facts.all+')`。选成员时，第二个参数使用静态列表，例如 `['+(item.facts.datasetSymbols??item.facts.datasets).slice(0,2).join(', ')+']`。'
           :item.facts.attributes?`使用 \`from_union!(${item.facts.rowType}, ${heading})\` 查询成员。`:'使用成员数据集构造查询。',
         ...(item.facts.description?[item.facts.description]:[]),
         ...(item.facts.otherScopes??[]).map((scope:{id:string;description:string})=>'同类型其他范围 `'+scope.id+'` '+scope.description),
+        ...(item.facts.referenceKeys?.length?['所属对象引用 `'+item.facts.referenceKeys.join(' + ')+'`，同一对象可对应多行。']:[]),
+        ...(item.facts.subjectAttributes?.length?['`group_by(node)` 按主体分组后可直接投影 `'+item.facts.subjectAttributes.join('`、`')+'`。']:[]),
+        ...(item.facts.subjectKeys?.length?['`top_per(node, …)` 按采样主体 `'+item.facts.subjectKeys.join(' + ')+'` 分区。']:[]),
         ...(item.facts.identityKeys?.length?['`group_by(node)` 按完整身份 `'+item.facts.identityKeys.join(' + ')+'` 归并。']:[]),
         ...(item.facts.traits??[]).map((t:{symbol:string;member:string;datasets:string[]})=>
           '`+ '+t.symbol+'` 支持 `count(d.'+t.member+')`，实现成员 '+t.datasets.map(id=>
@@ -167,6 +180,16 @@ ${manual.body}`);
       const description=item.doc?.trim()||facts.description||facts.doc;
       const label=description||item.names?.[0]||(item.kind==='Dataset'?'可查询数据集。':undefined);
       const details:string[]=[];
+      for(const source of c.sources??[]){
+        const value=source.absent?'None':source.constant??source.member??'模型派生';
+        details.push('- `'+source.dataset+'` → `'+value+'`');
+      }
+      for(const entry of c.normalization??[]){
+        details.push('- `'+entry.member+'` 已归一化 '+entry.count+' 个来源值，枚举比较覆盖全部已声明别名。');
+      }
+      for(const mapping of c.mappings??[]){
+        details.push('- 对应 `'+mapping.member+'` 的 `'+mapping.value+'`');
+      }
       let directory:string[]=[];
       for(const ref of item.references??[]){
         if(item.kind==='Dataset'||[ref.member,ref.discriminator,ref.resolved].includes(c.symbol))
@@ -175,18 +198,27 @@ ${manual.body}`);
       if(facts.inheritedFrom)details.push('继承自 `'+facts.inheritedFrom+'`。');
       if(item.kind==='Dataset'){
         const parent=facts.virtualSubDataset;
-        const datasetType=parent?.rowType?'VirtualSubDataset('+parent.rowType+')':c.rowType?'Dataset('+c.rowType+')':undefined;
+        const datasetType=parent?.rowType?'Subset('+parent.rowType+')':c.rowType?'Dataset('+c.rowType+')':undefined;
         if(datasetType)details.push('`'+c.dataset+' : '+datasetType+'`');
         const predicateText=({member,equals}:{member:string;equals:string})=>'`'+member+' == '+equals+'`';
-        if(parent)details.push('- VirtualSubDataset 的父数据集为 `'+(parent.parentSymbol??parent.parent)+'`，筛选条件为 '+predicateText(parent.predicate));
-        for(const child of facts.virtualSubDatasets??[]){
+        if(parent)details.push('- Subset 的父数据集为 `'+(parent.parentSymbol??parent.parent)+'`，筛选条件为 '+predicateText(parent.predicate));
+        const children: {dataset:string;datasetSymbol?:string;predicate:{member:string;equals:string}}[]=facts.virtualSubDatasets??[];
+        if(children.length>1){
+          const disjoint=children.every(child=>child.predicate.member===children[0].predicate.member)&&
+            new Set(children.map(child=>child.predicate.equals)).size===children.length;
+          details.push('- 子集覆盖关系'+(disjoint?'为互斥，':'未证明互斥，')+'未证明穷尽父集。完整范围用 `'+c.dataset+'`。');
+        }
+        for(const child of children){
           const subset=datasets.get(child.dataset)?.facts.virtualSubDataset;
           const predicateShown=subset?.parent===item.id && isDeepStrictEqual(subset.predicate,child.predicate);
-          details.push('- VirtualSubDataset 子集 `'+(child.datasetSymbol??child.dataset)+'`'+
+          details.push('- Subset 子集 `'+(child.datasetSymbol??child.dataset)+'`'+
             (predicateShown?'':'，筛选条件为 '+predicateText(child.predicate)));
         }
         if(facts.abstractDatasetUnions?.length)
-          details.push('- 所属 AbstractDatasetUnion '+facts.abstractDatasetUnions.map((id:string)=>'`'+id+'`').join('、'));
+          details.push('- 所属 UnionSet '+facts.abstractDatasetUnions.map((id:string)=>'`'+id+'`').join('、'));
+        for(const edge of facts.incomingUnionRelations??[]){
+          details.push('- `'+edge.source+'` → `'+edge.symbol+'` → 当前数据集。'+edge.description);
+        }
 
         for(const path of facts.relationPaths??[]){
           details.push('- 组合关系 `'+path.symbol+'`。'+path.description+' 可用 info 查看来源去重条件。');
@@ -205,9 +237,9 @@ ${manual.body}`);
           for(const dimension of dimensions){
             const [identity,domain]=[dimension.lookup_identity,dimension.lookup_domain];
             const policy=dimension.keys.length>1&&dimension.nullable_keys.length
-              ?'，可空，分组时对整个键选择 `allow_none({...})` 或 `deny_none({...})`'
+              ? '，`group_by(deny_none({'+dimension.keys.map(key=>key+': node.'+key).join(', ')+'}))` 排空，保留空组换用 `allow_none`'
               :dimension.nullable_keys.length?'，可空':'';
-            details.push('- `'+dimension.name+'` · '+dimension.keys.map(key=>'`'+key+'`').join(' + ')+policy+
+            details.push('- `'+dimensionLabel(dimension)+'`'+policy+
               (dimension.description?'。'+dimension.description:'')+
               (identity&&domain?' 排除空值并保留完整键后，可用 `lookup_identity(rows.'+identity+', rows.'+domain+', "device_name")` 补设备名。':''));
           }
@@ -224,6 +256,10 @@ ${manual.body}`);
           const absent=parentMembers.filter(member=>!memberSymbols.has(member.symbol)).map(member=>'`'+member.symbol+'`');
           details.push('- '+sharedCount+' 个同名同契约成员见父数据集 `'+parentCard.dari.dataset+'`，引用时使用当前数据集的行类型。');
           if(absent.length)details.push('- 父数据集独有成员 '+absent.join('、'));
+        }
+        for(const alignment of c.alignments??[]){
+          const mappings=alignment.fields.map(([target,source]:[string,string])=>'`'+source+'` → `'+target+'`');
+          details.push('- 本集字段 → `'+alignment.target+'` 联合字段　'+mappings.join('、'));
         }
         if(c.directRelations?.length){
           details.push('', '### 子集直接关系', '');

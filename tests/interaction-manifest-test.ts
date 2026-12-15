@@ -12,7 +12,7 @@ const notices:string[]=[];
 const base=rule('open_profile','',{mode:'off'});
 const allow=rule('open_profile','',{view:'catalog'});
 const alarms=rule('action','ic::current_alarms');
-const site=rule('navigate','ic::SITE',{via:'ic::DEVICE_BELONGS_TO_SITE'});
+const site=rule('navigate','ic::Site::SOURCE',{via:'ic::DEVICE_BELONGS_TO_SITE'});
 assert.deepEqual(devicePolicy([base,allow,site,alarms],'name',notices),
  {enabled:true,declared:true,site:true,alarms:true});
 assert.deepEqual(devicePolicy([alarms,site,allow,base],'name',notices),

@@ -107,9 +107,11 @@ const explicit=groupedSource.replace('Table(data=alerts)',
  'Table(data=alerts,spec={value_labels:{level:$.level.lookup!([{value:"A",label:"用户指定"}])}})');
 assert.match(resolve(check(explicit,groupedModel,options),{},{model:groupedModel,locale:'en-US'}).answer,/用户指定/);
 const mapped=(intent:IntentType)=>chartPresentation(intent,model.displayLabels,{category:'level',value:'cpu_usage'},'zh-CN',undefined,()=>true).value_labels;
-const [input]=grouped!.branches!;
-assert.equal(mapped({...grouped!,branches:[input,input]}),undefined);
-assert.equal(mapped({...grouped!,branches:[{...input,nodes:[...input.nodes,...input.nodes]}]}),undefined);
+assert(grouped?.source.kind==='regroup');
+const [input]=grouped.source.inputs;
+assert(input.source.kind==='scan');
+assert.equal(mapped({...grouped,source:{kind:'union_all',inputs:[input,input]}}),undefined);
+assert.equal(mapped({...grouped,source:{kind:'regroup',inputs:[{...input,source:{...input.source,nodes:[...input.source.nodes,...input.source.nodes]}}]}}),undefined);
 const transformed=structuredClone(grouped!.steps);
 if(transformed[0].kind==='group_by'&&transformed[0].value.kind==='record'){
  const fields=transformed[0].value.fields;

@@ -1,3 +1,4 @@
+import {intentInputs,scanSource} from '@local/dari-core';
 import {
  check,decodeTableRows,encodeIntent,MAX_RESULT_ROWS,present,proofTarget,tableDetail,verifyReceipt,
  type Binding,type CheckOptions,type IntentType,type ModelCheckPort,type ModelExecutionPort,type QueryExprType,type RemoteResult,type TableSource
@@ -45,15 +46,15 @@ export function profileField(binding:Binding,keys:string[]):string|undefined{
 function pageIntent(binding?:Binding,count=PAGE_SIZE):{intent:IntentType;deviceBase:boolean}|undefined{
  const q=binding?.intent;
  if(!binding?.includeTotal||binding.pivot||!q)return;
- if(q.branches||q.steps.some(s=>s.kind==='cast_as')){
+ if(intentInputs(q)||q.steps.some(s=>s.kind==='cast_as')){
   const intent=unionPageIntent(binding,count);
   if(intent)return {intent,deviceBase:true};
-  if(!q.regroup)return;
+  if(q.source.kind!=='regroup')return;
  }
  const detail=tableDetail(q);
  if(!detail)return;
  const {leaf,fields,origin,order,take}=detail;
- const data=leaf.nodes[leaf.root]?.dataset;
+ const data=scanSource(leaf).nodes[scanSource(leaf).root]?.dataset;
  if(!data?.identityKeys?.length)return;
  const terms=[...order.terms];
  for(const key of data.identityKeys){
@@ -61,14 +62,14 @@ function pageIntent(binding?:Binding,count=PAGE_SIZE):{intent:IntentType;deviceB
   if(!member?.capabilities?.orderable||member.type.kind==='option')return;
   const identity=(expr:QueryExprType)=>{
    const field=origin(expr);
-   return field?.kind==='member'&&field.node===leaf.root&&field.member.id===member.id;
+   return field?.kind==='member'&&field.node===scanSource(leaf).root&&field.member.id===member.id;
   };
   if(terms.some(({value})=>identity(value.kind==='output'?fields[value.name]:value)))continue;
-  if(q.regroup){
+  if(q.source.kind==='regroup'){
    const name=Object.keys(fields).find(k=>identity(fields[k]));
    if(!name)return;
    terms.push({direction:'Asc',value:{kind:'output',name}});
-  }else terms.push({direction:'Asc',value:{kind:'member',node:leaf.root,member}});
+  }else terms.push({direction:'Asc',value:{kind:'member',node:scanSource(leaf).root,member}});
  }
  return {intent:{...q,steps:[...q.steps.slice(0,-2),{...order,terms},{...take,count}]},deviceBase:false};
 }
@@ -76,8 +77,8 @@ function pageIntent(binding?:Binding,count=PAGE_SIZE):{intent:IntentType;deviceB
 // Reconstruct the predicate from checked symbols. Enum tags are the logical
 // values published by the model, never a display label or a database code.
 function filterIntent(q:IntentType,filter:TableCondition,parameters:unknown[]):IntentType{
- if(q.regroup)return {...q,branches:[filterIntent(q.branches![0],filter,parameters)]};
- const node=q.root,dataset=q.nodes[node].dataset;
+ if(q.source.kind==='regroup')return {...q,source:{kind:'regroup',inputs:[filterIntent(q.source.inputs[0],filter,parameters)]}};
+ const node=scanSource(q).root,dataset=scanSource(q).nodes[node].dataset;
  const matches=Object.values(dataset.members).filter(m=>m.symbol===filter?.member);
  const member=matches[0];
  if(matches.length!==1||member.owner!==dataset.id||member.kind!=='dimension'||!member.capabilities?.filters.includes('Eq'))
@@ -245,7 +246,7 @@ export function tableQuery(integration:Backend,source:string,plan:TablePlan,page
    offset+=batchSize;
   }while(offset<count);
  }
- const tie=deviceBase&&(intent.branches?.length??0)>1?unionKindIndex(shape.element):undefined;
+ const tie=deviceBase&&(intentInputs(intent)?.length??0)>1?unionKindIndex(shape.element):undefined;
  if(scan&&integration.scanOffsets)integration.scanOffsets(shape.plan,parameters,collect,tie);
  else collect((offset,withCount)=>integration.readOffset(shape.plan,parameters,offset,withCount,tie));
  if(start&&start>=output.total)throw Error('Invalid table page');

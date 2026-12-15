@@ -1,5 +1,5 @@
 data highest = query_remote! {
-    let samples = from(ic::NETWORK_DEVICE_KPI);
+    let samples = from(ic::NetworkDeviceKpi::SOURCE);
     let grouped = samples |> group_by(samples);
     let output = grouped |> project({device: grouped.device_kpi_res_id, cpu: max(samples.device_cpu_sample)});
     output |> order_by(desc(output.cpu), asc(output.device)) |> top(1) |> into_opt()
