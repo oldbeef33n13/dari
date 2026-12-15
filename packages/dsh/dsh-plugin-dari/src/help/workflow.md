@@ -14,7 +14,7 @@
 - 规划成功后核对 evidence.capability。keys 是结果键，lostKeys 是汇总后不能再直接筛选的键。time 为 mixed 时说明当前归属或台账与历史采样混用。pending 表示执行时还要核对的条件。只有 sessionDrill 为真且 drillCandidates 覆盖所需操作时才有候选明细，实际能否打开以交付回执为准。不可用时保留用户的明细要求。
 
 - 使用 dari_capability 时首先调用 discover 加 focus。purpose 按新评分、复用策略、采样、台账、部件分别选 score、policy、observation、status、inventory。focus.subject 是实体类型，例如网络设备，绝不是公司名。focus.terms 只填指标短词，不含实体、分组、日期或新评分名称。新评分用一次 score 发现全部分项，复用已有评分只用 policy 和评分全名。只有无法缩小范围时才取全目录。租户仅用于 plan。
-- 设计新评分先用 score 的 factors 和 recommendation，缺少业务决定时用一段简短中文说明建议、理由与限制，问一次后等待。只问含义，不问工具选项。不要复述用户已给的条件来要求二次确认。不要向用户展示参数、英文标识或版本散列。derive 填 title、subject、factors。台账及具名比例传 complement，观测按原意传 statistic、operator、value 和 unit。<=、>= 自动转为补集。混合当前台账和历史观测需明确 time=current_by_day，denominator=independent。相同台账范围和唯一剩余权重由平台核实。
+- 设计新评分先用 score 的 factors 和 recommendation，缺少业务决定时用一段简短中文说明建议、理由与限制，问一次后等待。只问含义，不问工具选项。不要复述用户已给的条件来要求二次确认。不要向用户展示参数、英文标识或版本散列。derive 填 title、subject、factors。台账及具名比例须对照 target 核实方向。直接使用原比例传 complement=false，用户要“一减该比例”或取其补集时必须传 complement=true。label 仅供显示，改名不会取补集。观测按原意传 statistic、operator、value 和 unit。<=、>= 自动转为补集。混合当前台账和历史观测需明确 time=current_by_day，denominator=independent。相同台账范围和唯一剩余权重由平台核实。
 - 已明确执行时，收到 Proposed 直接用 plan 传 proposal_ref、tenant_name 和必要的 days、zone，让宿主弹窗确认。用户要导出才传 export_policy=true。拒绝后说明提案已失效并停止。收到 Proven 后只用同一 plan_ref 依次检查和交付。
 - 混合时间的组合评分必须说明当前值在各日复用，只有采样按日，缺项留空。纯当前或纯按日时按实际粒度说明。
 - 客户具名指标按 policies 中已发布的 policy={id,version} 直接调用 plan.intent.policy，平台恢复主体、粒度和结果。评分下钻用 drill=["contributors"]，占比下钻按需选 numerator 和 denominator。日期在外层传 days、zone。不能改写已发布条件。

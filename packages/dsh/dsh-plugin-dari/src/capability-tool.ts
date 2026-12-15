@@ -101,7 +101,7 @@ export function createCapabilityTool(knowledge:Knowledge, config:PluginConfig, i
           if(stamp!==snapshot())return stale();
           if(raw.focus!==undefined)return focusedCapabilities(raw.focus,result);
           return {status:'Proven',choices:result.choices,observations:result.observations,related:result.related,inventory:result.inventory,businessPolicies:result.businessPolicies,policyDiagnostics:result.policyDiagnostics,
-            derivation:'新评分先 derive，design 只给 subject 和 title 可获取候选。按 choices.target 补 factors、权重、方向、时间及分母。台账和具名项显式传 complement，观测按原意传 operator，支持 <= 和 >=。禁止猜用户决策。',
+            derivation:'新评分先 derive，design 只给 subject 和 title 可获取候选。按 choices.target 补 factors、权重、方向、时间及分母。台账和具名项按目标原比例传 complement=false，按 1 减该比例传 complement=true，label 不改变计算方向。观测按原意传 operator，支持 <= 和 >=。禁止猜用户决策。',
             policyUsage:'具名策略按 businessPolicies 复制 subject、groupBy、result 和 policy={id,version}，只另传 drill 和必要的外层 days、zone。不可改写条件。score 用 contributors 查看构成。current_by_day 表示当前台账快照在各天复用，只有观测按对应日期统计。严禁说成历史台账。',...(result.onlinePolicy||result.policyError?{
               defaults:{population:'all'},onlinePolicy:result.onlinePolicy,policyError:result.policyError,
               meaning:result.policyError?'工作区在线策略无效，禁止回退，联系管理员。':'在线数及在线率遵循 onlinePolicy。all 含空状态，known 仅含 eligible 所列状态。省略 online 和 denominator。仅 choices.pair 可组合告警率。'
