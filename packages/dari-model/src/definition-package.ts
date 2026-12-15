@@ -1,3 +1,4 @@
+import {bindPopulation,type EvidenceBinding} from './evidence-binding.ts';
 import {bindRequest} from './adapters/request-bindings.ts';
 import type {RequestContract,RequestExtension} from './request-contract.ts';
 import {semanticPublication,type SemanticManifest} from './snapshot-publication.ts';
@@ -6,7 +7,7 @@ import {fingerprint,type Intent,type Ratio} from './semantic-decision.ts';
 
 type Indicator={label:string;expression:Expression};
 export type DomainDefinition=Omit<SemanticManifest,'bindings'|'permissions'|'indicators'|'definitions'> & {
-  requestContract?:RequestContract;permissions?:string[];indicators?:Record<string,Indicator>;intents?:Record<string,Intent>;rules?:Record<string,unknown>;
+  evidenceBinding?:EvidenceBinding;requestContract?:RequestContract;permissions?:string[];indicators?:Record<string,Indicator>;intents?:Record<string,Intent>;rules?:Record<string,unknown>;
 };
 export type Extension={
   domain:string;baseVersion:string;version:string;requestExtension?:RequestExtension;
@@ -36,7 +37,7 @@ function dictionary(o:unknown){
 export function definitionPublication(input:Inputs){
   const {domain:n,extension:x,bindings,permissions}=structuredClone({
     domain:input.domain,extension:input.extension,bindings:input.bindings,permissions:input.permissions});
-  fields(n,['permissions','id','version','catalog','tables','temporal','semantics','indicators','intents','rules','requestContract']);
+  fields(n,['permissions','id','version','catalog','tables','temporal','semantics','indicators','intents','rules','requestContract','evidenceBinding']);
   name(n.id);label(n.version);
   ensure(Array.isArray(permissions)&&(n.permissions??[]).every(p=>permissions.includes(p)),'MISSING_PERMISSION');
   if(x!==undefined){
@@ -44,7 +45,8 @@ export function definitionPublication(input:Inputs){
     ensure(x.domain===n.id&&x.baseVersion===n.version,'EXTENSION_MISMATCH');
     label(x.version);
   }
-  if(n.requestContract!==undefined||x?.requestExtension!==undefined){
+  const bound=n.evidenceBinding===undefined?undefined:bindPopulation(n.requestContract!,x?.requestExtension,n.evidenceBinding);
+  if(!bound&&(n.requestContract!==undefined||x?.requestExtension!==undefined)){
     bindRequest(n.id,n.requestContract,x?.requestExtension);
   }
   for(const map of [n.catalog,n.indicators,n.intents,x?.indicators,x?.intents,x?.labels,x?.defaults]){
@@ -107,7 +109,14 @@ export function definitionPublication(input:Inputs){
   return {...publication,async open(tenant:string){
     const provider=await publication.open(tenant);
     try{
-      for(const goal of Object.keys(catalog))provider.compile([goal]);
+      if(bound){
+        ensure(Object.hasOwn(catalog,bound.goal)&&!managed.has(bound.goal),'INVALID_EVIDENCE_TARGET');
+        provider.request=bound;
+      }
+      for(const goal of Object.keys(catalog)){
+        const plan=provider.compile([goal]);
+        if(bound?.goal===goal)bound.verify(plan,provider);
+      }
       for(const spec of Object.values(intents)){
         if(spec.compare&&spec.options.length>1)provider.compile(spec.options.map(o=>o.goal));
       }

@@ -19,7 +19,7 @@ export type SemanticModel={
   shares:Record<string,Share>;rollups:Record<string,Rollup>;
 };
 type Shape={keys:string[];flag:string;value:string;child?:string;fields:string[]};
-type Explanation={operator:string;keys:string[];inputs:string[];missing?:string;retained?:string;joins?:string[]};
+type Explanation={reading?:string;fields?:string[];above?:string|number;operator:string;keys:string[];inputs:string[];missing?:string;retained?:string;joins?:string[]};
 
 function ensure(ok:unknown,code:string):asserts ok {if(!ok)throw Error(code)}
 function id(s:string){
@@ -191,7 +191,7 @@ export function lowerSemantics(input:SemanticModel){
       ...Object.entries(extras).map(([k,v])=>v+' as '+k)];
     const cols=[...keys,m.as,...(m.flag?[m.flag]:[]),...Object.keys(extras)];
     emit(name,{sql:'select '+columns.join(',')+' from @'+m.stream+' where '+predicates.join(' and ')+' group by '+keys.join(','),
-      requires:m.permit?[id(m.permit)]:[]},{operator:m.aggregate,keys,inputs:[m.stream]},cols);
+      requires:m.permit?[id(m.permit)]:[]},{operator:m.aggregate,keys,inputs:[m.stream],...(m.above!==undefined&&{above:m.above,reading:m.as,fields:[m.value,...(m.divisor?[m.divisor]:[])]})},cols);
     shapes.set(name,{keys,value:m.as,flag:m.flag??'',fields:cols,child:m.child});
   }
 
@@ -202,7 +202,7 @@ export function lowerSemantics(input:SemanticModel){
     const columns=[...grain,id(e.peak),base.flag,id(e.count)];
     emit(name,{sql:'select '+grain.join(',')+',max('+base.value+') as '+e.peak+',max('+base.flag+') as '+base.flag+
       ',count(*) as '+e.count+' from @'+e.base+' group by '+grain.join(',')},
-      {operator:'Exists',keys:grain,inputs:[e.base]},columns);
+      {operator:'Exists',keys:grain,inputs:[e.base],reading:e.peak},columns);
     shapes.set(name,{keys:grain,value:e.peak,flag:base.flag,fields:columns});
   }
   function population(port:string){

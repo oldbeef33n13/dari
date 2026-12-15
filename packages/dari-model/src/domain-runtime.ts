@@ -1,3 +1,5 @@
+import type {SessionLike} from './host.ts';
+import type {PopulationBinding} from './evidence-binding.ts';
 import {facts} from './result-facts.ts';
 import {decisions,fingerprint,type Ratio,type Authority,type Definitions,type Decision} from './semantic-decision.ts';
 import {randomUUID} from 'node:crypto';
@@ -10,6 +12,7 @@ type Compiled={
   run():{coverage?:unknown;rows:Record<string,Rows>; drill(goal:string,row:Rows[number]):unknown};
 };
 export type DomainProvider={
+  request?:PopulationBinding;
   catalog:Record<string,string>; backend:string;
   definitions?:Definitions;
   revision?:string;
@@ -42,9 +45,9 @@ export function createDomainRegistry(){
     const selected=allowed.map(id=>entries.get(id)!);
     const active=new Map<string,{entry:Publication;provider:DomainProvider;snapshot:string}>();
     let closed=false;
-    type Pending={decision?:Decision;ref:string;domain:string;goals:string[];proof:unknown;checked:boolean;expression?:unknown;temporal?:unknown};
+    type Pending={requestKey?:string;decision?:Decision;ref:string;domain:string;goals:string[];proof:unknown;checked:boolean;expression?:unknown;temporal?:unknown};
     let pending:Pending|undefined;
-    let result:{ratios?:Record<string,Ratio>;receipt:Record<string,unknown>;decision?:Decision;ref:string;domain:string;value:ReturnType<Compiled['run']>;drillable:string[]}|undefined;
+    let result:{requestKey?:string;binding?:PopulationBinding;ratios?:Record<string,Ratio>;receipt:Record<string,unknown>;decision?:Decision;ref:string;domain:string;value:ReturnType<Compiled['run']>;drillable:string[]}|undefined;
     async function close(){
       if(closed)return;
       closed=true;
@@ -62,7 +65,21 @@ export function createDomainRegistry(){
           typeof v==='string'&&v.trim())&&provider.backend,'INVALID_CATALOG');
       }
     }catch(e){await close();throw e}
-    function invoke(input:unknown){return dispatch(input)}
+    function inspectRequest(session?:SessionLike){
+      if(!session)return;
+      let selected;
+      for(const [domain,{provider,entry}] of active){
+        if(!provider.request||entries.get(domain)!==entry)continue;
+        const match=provider.request.match(session);
+        if(!match)continue;
+        if(selected)throw Error('AMBIGUOUS_DOMAIN');
+        const {goal,receipt}=provider.request;
+        selected={key:JSON.stringify([domain,receipt.digest,match.key]),question:match.question,
+          expectedPlan:{action:"plan",domain,goals:[goal]},contract:receipt};
+      }
+      return selected;
+    }
+    function invoke(input:unknown,session?:SessionLike){return dispatch(input,undefined,session)}
     function confirm(...args:Parameters<typeof resolver.review>){
       requireThat(!closed,'SESSION_CLOSED');
       const {domain,decision,scope}=resolver.review(...args);
@@ -72,7 +89,7 @@ export function createDomainRegistry(){
       }
       return plan;
     }
-    function dispatch(input:unknown,selection?:Decision){
+    function dispatch(input:unknown,selection?:Decision,session?:SessionLike){
       requireThat(!closed,'SESSION_CLOSED');
       requireThat(input&&Object.getPrototypeOf(input)===Object.prototype,'INVALID_INPUT');
       const args=input as Record<string,unknown>;
@@ -85,6 +102,21 @@ export function createDomainRegistry(){
         requireThat(entries.get(id)===binding.entry,'DOMAIN_REVOKED');
         return binding.provider;
       };
+      const request=inspectRequest(session);
+      const requestKey=request?.key;
+      if(request){
+        const {expectedPlan,question,contract}=request;
+        if(question)return {status:'NeedsDecision',code:'INTENT_DECISION',question};
+        if(action==='discover'){
+          shape();
+          return structuredClone({expectedPlan,contract,label:current(expectedPlan.domain).catalog[expectedPlan.goals[0]]});
+        }
+        if(action==='plan'&&!isDeepStrictEqual(args,expectedPlan)){
+          pending=undefined;
+          return structuredClone({status:'Blocked',code:'INTENT_MISMATCH',repair:'下一次直接把 expectedPlan 原样作为工具参数。不要添加 intent、expression 或 temporal。',expectedPlan});
+        }
+        if(action==='drill'||action==='summarize')requireThat(requestKey===result?.requestKey,'STALE_INTENT');
+      }
       if(action==='discover'){
         shape();
         return structuredClone({domains:selected.filter(e=>entries.get(e.id)===e).map(({id,version})=>{
@@ -97,6 +129,13 @@ export function createDomainRegistry(){
         requireThat(result&&ref===result.ref,'INVALID_RESULT');
         current(result.domain);
         const verified=facts(result.value.rows,args.cells,result.ratios);
+        if(result.binding){
+          for(const fact of verified){
+            const {hits,total,unknown}=fact.point;
+            if(fact.field==='share')fact.text+='。分母 '+total+' = 命中 '+hits+' + 明确未命中 '+
+              (Number(total)-Number(hits)-Number(unknown))+' + 未知 '+unknown+'。未知计入分母，不计入分子';
+          }
+        }
         return {ref,receipt:structuredClone(result.receipt),facts:verified,
           summary:'仅列所选结果行，未合并不同分母。'+verified.map(x=>x.text).join('。')};
       }
@@ -106,7 +145,10 @@ export function createDomainRegistry(){
         current(result.domain);
         requireThat(name(goal)&&result.drillable.includes(goal)&&typeof row==='number'&&Number.isSafeInteger(row)&&row>=0&&
           row<result.value.rows[goal].length,'INVALID_POINT');
-        return {receipt:structuredClone(result.receipt),members:structuredClone(result.value.drill(goal,result.value.rows[goal][row]))};
+        const point=result.value.rows[goal][row];
+        const members=result.value.drill(goal,point);
+        result.binding?.verifyMembers(point,members);
+        return {receipt:structuredClone(result.receipt),members:structuredClone(members)};
       }
       const planning=action==='plan';
       requireThat(planning||action==='check'||action==='submit','INVALID_ACTION');
@@ -160,6 +202,7 @@ export function createDomainRegistry(){
       }else{
         shape('ref');
         requireThat(pending&&pending.ref===ref,'INVALID_PLAN');
+        requireThat(pending.requestKey===requestKey,'STALE_INTENT');
       }
       const ticket=pending!;
       pending=undefined;
@@ -174,27 +217,31 @@ export function createDomainRegistry(){
           undefined,fixed?d:undefined,provider.definitions?.defaults?.[d.intent]);
         requireThat(validation&&'decision' in validation&&isDeepStrictEqual(validation.decision,d),'POLICY_CHANGED');
       }
-      const {steps,evidence,drillable,operators=[],description,run}=provider.compile([...ticket.goals],ticket.expression,ticket.temporal);
-      const receipt={domain:ticket.domain,version,definition:provider.definitions?.version,rules:provider.definitions?.rules,
+      const compiled=provider.compile([...ticket.goals],ticket.expression,ticket.temporal);
+      const binding=request?provider.request:undefined;
+      binding?.verify(compiled,provider);
+      const {steps,evidence,drillable,operators=[],description,run}=compiled;
+      const receipt={domain:ticket.domain,version,...(binding&&{contract:binding.receipt}),definition:provider.definitions?.version,rules:provider.definitions?.rules,
         snapshot:fingerprint(provider.revision??active.get(ticket.domain)!.snapshot),decision:ticket.decision,
         goals:ticket.goals,description,policy:fingerprint(provider.definitions??{}),plan:fingerprint(evidence)};
       const proof=structuredClone({receipt,steps,evidence,drillable,operators,description,backend:provider.backend});
       requireThat(drillable.every(g=>ticket.goals.includes(g)),'INVALID_DRILL');
       if(!planning)requireThat(isDeepStrictEqual(ticket.proof,proof),'STALE_PLAN');
       if(action!=='submit'){
-        pending={...ticket,expression:structuredClone(ticket.expression),temporal:structuredClone(ticket.temporal),proof,checked:!planning};
+        pending={...ticket,requestKey,expression:structuredClone(ticket.expression),temporal:structuredClone(ticket.temporal),proof,checked:!planning};
         return structuredClone({receipt,status:planning?'Planned':'Checked',ref:ticket.ref,domain:ticket.domain,
           goals:ticket.goals,backend:provider.backend,steps,drillable,operators,...(description?{description}:{})});
       }
       const value=run();
       requireThat(isDeepStrictEqual(Object.keys(value.rows).sort(),[...ticket.goals].sort())&&
         Object.values(value.rows).every(Array.isArray),'INVALID_RESULT');
+      if(binding)binding.verifyRows(value.rows[binding.goal]);
       const counts=Object.fromEntries(Object.entries(value.rows).map(([g,rows])=>[g,{total:rows.length,shown:Math.min(limit,rows.length)}]));
       const preview=Object.fromEntries(Object.entries(value.rows).map(([g,rows])=>[g,rows.slice(0,limit)]));
-      result={ratios:structuredClone(provider.definitions?.ratios),receipt:structuredClone({...receipt,counts,coverage:value.coverage}),decision:ticket.decision,ref:randomUUID(),domain:ticket.domain,value,drillable:[...drillable]};
+      result={requestKey,binding,ratios:structuredClone(provider.definitions?.ratios),receipt:structuredClone({...receipt,counts,coverage:value.coverage}),decision:ticket.decision,ref:randomUUID(),domain:ticket.domain,value,drillable:[...drillable]};
       return {ref:result.ref,domain:ticket.domain,receipt:structuredClone(result.receipt),rows:structuredClone(preview)};
     }
-    return {invoke,close,confirm,review:resolver.review};
+    return {invoke,inspectRequest,close,confirm,review:resolver.review};
   }
   return {register,connect};
 }

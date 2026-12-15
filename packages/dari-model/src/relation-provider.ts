@@ -1,7 +1,8 @@
 import {isDeepStrictEqual} from 'node:util';
 import type {DomainProvider,Rows} from './domain-runtime.ts';
 import {compileExpression,describeExpressions,type ExpressionScope} from './semantic-expression.ts';
-import {planRelations,executeRelations} from './relational-composition.ts';
+import {verifyComposition} from './composition-engine.ts';
+import {planRelations,executeRelations,relationalGraph} from './relational-composition.ts';
 import {compileTime,timeCatalog,type TimeScope} from './temporal-plan.ts';
 
 type Source={
@@ -20,7 +21,11 @@ type Source={
 // private connection and binds drill keys to the actual returned row.
 export function relationProvider(source:Source):DomainProvider {
   const {db,catalog,keys,revision,prove,scope}=source;
-  let cache:{key:unknown;graph:ReturnType<typeof planRelations>}|undefined;
+  // The connection and its single cached preflight belong to this snapshot.
+  // Recheck composition on every use. Never cache rows, guards or permissions.
+  const schema=()=>[db.prepare('PRAGMA main.schema_version').get()?.schema_version,
+    db.prepare('PRAGMA temp.schema_version').get()?.schema_version];
+  let cache:{key:unknown;schema:unknown;graph:ReturnType<typeof planRelations>}|undefined;
   return {definitions:source.definitions,revision,backend:'relational-sqlite',catalog,close:()=>db.close(),
     temporal:source.temporal&&timeCatalog(source.temporal),
     expressions:scope&&describeExpressions(scope),compile(goals,expression,temporal){
@@ -40,15 +45,21 @@ export function relationProvider(source:Source):DomainProvider {
       }else details={...details,expression:['expr_members']};
     }
     const targets=[...new Set([...goals,...goals.flatMap(g=>details[g]??[])])];
-    const key={definition,targets};
+    const key={definition,targets,bindings};
     const reused=cache&&isDeepStrictEqual(cache.key,key);
     const graph=reused?cache!.graph:planRelations(definition,targets);
     source.observe?.(reused?'reuse':'plan');
-    cache={key:structuredClone(key),graph};
+
     if(graph.status!=='Proven')throw Error(graph.code);
     const steps=graph.selected.steps.map(s=>s.id);
     const evidence={revision,bindings,definition,graph,keys,portKeys:source.portKeys,details,proof:prove?.(steps),expression,temporal};
-    executeRelations(db,definition,targets,graph,bindings,true);
+    const version=schema();
+    if(reused&&isDeepStrictEqual(cache!.schema,version)){
+      verifyComposition(relationalGraph(definition,targets),graph);
+    }else{
+      executeRelations(db,definition,targets,graph,bindings,true);
+      cache={key:structuredClone(key),schema:version,graph};
+    }
     const drillable=goals.filter(g=>details[g]?.length);
     const operators=steps.filter(id=>definition.lineage?.[id]).map(id=>({id,derivation:definition.lineage![id]}));
     return {evidence,steps,drillable,operators,description:temporary?.description,run(){

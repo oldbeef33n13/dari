@@ -5,7 +5,7 @@ import type {DomainSession,PluginContext,ToolDefinition,ToolExec} from '@local/d
 export function installDomainTool(ctx:PluginContext,lookup:(session:object)=>DomainSession|undefined,refresh?:(session:object)=>Promise<void>){
   const tool:ToolDefinition={
     name:'dari_domain',
-    description:'先 discover。若有对应 intent 用 plan 传 domain、intent，可传同口径上次结果 followup。用户要改默认口径时改传 reconsider=true，禁止擅自换口径。未决先展示问题与选项，用户明确选择后才调用 decide 传 ref、goal，* 表示允许的并列比较。summarize 传结果 ref 和 cells 数组，每项仅 goal、row、field，引用返回事实和范围。plan 传 domain 和 goals、expression、temporal 三者之一。时间序列传 temporal={series,periods,formula,mode,consecutive?}，mode 为 all、latest、matches 或 subjects（每主体最近一次命中）。formula 为指标名或 {op,arg,n}、{op,left,right}、{op,arg,value,unit}。事件传 temporal={event,metrics,seconds}。expression 的 population 为有效指标并集，where 过滤分母，match 判定命中。条件用 {all:[条件,条件]}、{any:[条件,条件]}、{not:条件}、{known:字段}、{field,op,value,unit} 或 {field,op,other}。percent 的 80% 输入 80。check 和 submit 依次使用计划 ref。drill 使用结果 ref、goal（临时目标为 expression 或 temporal）、从 0 开始的行号 row。',
+    description:'先 discover。返回 expectedPlan 时，直接把该对象原样作为下一次工具调用参数，只含 action、domain、goals，不能改用 intent 或表达式。INTENT_DECISION 只向用户提问，模型不能代答。没有 expectedPlan 且有对应 intent 用 plan 传 domain、intent，可传同口径上次结果 followup。用户要改默认口径时改传 reconsider=true，禁止擅自换口径。未决先展示问题与选项，用户明确选择后才调用 decide 传 ref、goal，* 表示允许的并列比较。summarize 传结果 ref 和 cells 数组，每项仅 goal、row、field，引用返回事实和范围。unknownInDenominator=true 时必须说明未知计入分母，不计入分子。plan 传 domain 和 goals、expression、temporal 三者之一。时间序列传 temporal={series,periods,formula,mode,consecutive?}，mode 为 all、latest、matches 或 subjects（每主体最近一次命中）。formula 为指标名或 {op,arg,n}、{op,left,right}、{op,arg,value,unit}。事件传 temporal={event,metrics,seconds}。expression 的 population 为有效指标并集，where 过滤分母，match 判定命中。条件用 {all:[条件,条件]}、{any:[条件,条件]}、{not:条件}、{known:字段}、{field,op,value,unit} 或 {field,op,other}。percent 的 80% 输入 80。check 和 submit 依次使用计划 ref。drill 使用结果 ref、goal（临时目标为 expression 或 temporal）、从 0 开始的行号 row。',
     parameters:{type:'object',additionalProperties:false,required:['action'],properties:{
       action:{enum:['discover','plan','check','submit','drill','decide','summarize'],type:'string'},domain:{type:'string'},
       reconsider:{type:'boolean'},intent:{type:'string'},followup:{type:'string'},scope:{type:'string',enum:['once','session','personal','project','organization']},
@@ -26,6 +26,7 @@ export function installDomainTool(ctx:PluginContext,lookup:(session:object)=>Dom
       const action=(args as {action?:string})?.action;
       const choice=action==='decide'?structuredClone(args) as {ref:string;goal:string;scope?:Parameters<DomainSession['review']>[2]}:undefined;
       if(choice&&Object.keys(choice).some(k=>!['action','ref','goal','scope'].includes(k)))throw Error('INVALID_DECISION');
+      if(choice&&connection.inspectRequest(session))return {status:'Blocked',code:'INTENT_REQUIRED'};
       const review=choice&&connection.review(choice.ref,choice.goal,choice.scope);
       const scopes={once:'仅本次',session:'当前会话',personal:'保存为个人偏好',project:'保存为项目策略',organization:'保存为组织策略'};
       const prompt=review&&[review.question,...review.decision.options.map(o=>o.label+' · '+o.effect),
@@ -40,10 +41,20 @@ export function installDomainTool(ctx:PluginContext,lookup:(session:object)=>Dom
         if(session!==exec.agent.session||connection!==lookup(session))throw Error('DOMAIN_UNAUTHORIZED');
       }
       try{
-        const result=choice?connection.confirm(choice.ref,choice.goal,choice.scope):connection.invoke(args);
+        if(choice&&connection.inspectRequest(session))throw Error('STALE_INTENT');
+        const result=choice?connection.confirm(choice.ref,choice.goal,choice.scope):connection.invoke(args,session);
+        // Keep the full proof in the session. Send the checked binding once,
+        // then identify the same proof on subsequent tool calls.
+        let wire:unknown=result;
+        if('receipt' in result&&result.receipt&&'contract' in result.receipt&&result.receipt.contract){
+          const {receipt,...rest}=result;
+          const {contract,plan,counts}=receipt as Record<string,unknown>;
+          const {operators,...visible}=rest as Record<string,unknown>;
+          wire={...visible,receipt:{plan,...(action==='plan'&&{contract}),...(action==='submit'&&{counts})}};
+        }
         // DSH only accepts lossless JSON. Omit absent optional properties,
         // never silently turn invalid numeric evidence or array slots into null.
-        return JSON.parse(JSON.stringify(result,function(_key,value){
+        return JSON.parse(JSON.stringify(wire,function(_key,value){
           if(typeof value==='number'&&!Number.isFinite(value)||value===undefined&&Array.isArray(this))
             throw Error('INVALID_RESULT');
           return value;
