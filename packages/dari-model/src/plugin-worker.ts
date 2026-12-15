@@ -51,6 +51,11 @@ export class PluginWorker {
                 if (index >= 0) {
                     this.waiting.splice(index, 1);
                     reject(Error('DARI worker request cancelled'));
+                } else if (this.active === task && ['trend','topologyContext'].includes((request as {method?: string})?.method??'')) {
+                    // This execution worker belongs to just one in-flight read.
+                    // SQLite is synchronous. Terminate it instead of letting a
+                    // cancelled trend occupy the pool until the scan finishes.
+                    this.close(Error('DARI '+(request as {method:string}).method+' cancelled'));
                 }
             };
             signal?.addEventListener('abort', task.abort, {once: true});

@@ -1934,11 +1934,23 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    try{p.host.checkFigure(n.name,spec,fields,nodes?.type.inner!.fields);}catch(e){finding(new Fault((e as Error).message,attrs.spec?.at??n.at));}
    if(diagnostics.hasErrors(checkpoint))throw new UpstreamTypeUnavailable();
    n.checkedSpec=spec;n.checkedFields=fields;
-   if(asset===p.answer&&typeof spec.value==='string')displayedValues.add(attrs.data.path[0]+'.'+spec.value);
-   if(n.name==='Table')checkTableTotal(n,attrs.data);
+   // One wide metric preserves row identity. Only the interaction candidate
+   // uses the original value field; rendering keeps the authored wide spec.
+   if(n.name==='LineChart'&&Array.isArray(spec.series)&&spec.series.length===1&&
+      typeof spec.series[0]?.value==='string'&&spec.value===undefined)
+    n.lineSourceSpec={...spec,series:undefined,value:spec.series[0].value};
+   const interactionSpec=n.lineSourceSpec??spec;
+   if(asset===p.answer&&typeof interactionSpec.value==='string')displayedValues.add(attrs.data.path[0]+'.'+interactionSpec.value);
+   if(n.name==='Table'){
+    checkTableTotal(n,attrs.data);
+    // A visible numeric cell can be a drill source, just like a chart value.
+    // The model adapter still has to prove the relationship to the target.
+    if(asset===p.answer)for(const key of Array.isArray(spec.columns)?spec.columns:Object.keys(fields))
+     displayedValues.add(attrs.data.path[0]+'.'+key);
+   }
    n.checkedPaths=Object.keys(fields).filter(key=>!Object.hasOwn(data.type.inner!.fields!,key)).map(key=>key.split('.'));
    // Static candidates only. A conditional branch may never be rendered.
-   if(asset===p.answer)(p.answerFigures??=[]).push({kind:n.name,source:attrs.data.path[0],view:n.checkedView,spec,nested:!!n.checkedPaths.length});
+   if(asset===p.answer)(p.answerFigures??=[]).push({kind:n.name,source:attrs.data.path[0],view:n.checkedView,spec:interactionSpec,nested:!!n.checkedPaths.length});
    return {kind:'figure'};
   }
   const signature=Object.fromEntries(Object.entries(builtinComponents).map(([name,c])=>[name,Object.keys(c.attributes)]));

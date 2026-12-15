@@ -74,10 +74,12 @@ assert.equal((await call('x'.repeat(32769))).status, 413);
 const { row, ...identity } = selection;
 const searched = { ...identity, chartId: 'table_1', action: 'page', page: 0, search: 'PON 网元_10%' };
 const filterRef = { chartId: 'chart_3', index: 1 };
+const revision = { instance: 'a'.repeat(32), sequence: 1 };
 for (const action of [
   { ...identity, action: 'view', from: '2026-01-01', to: '2026-01-03' },
   { ...identity, action: 'profile' },
   { ...searched, exportOnly: true },
+  { ...searched, revision, filter: filterRef },
   { ...identity, action: 'children' },
   { ...identity, chartId: 'table_1', action: 'profile' },
   { ...searched, size: 50, sort: [{field:'column_1',direction:'desc'}],
@@ -100,6 +102,12 @@ for (const bad of [{ action: 'page', page: 1 }, { chartId: 'table_1', action: 'p
   { action:'page', chartId:'table_1', page:0, exportOnly:true, facet:{field:'column_1'} },
   { action:'page', chartId:'table_1', page:0, filter:[filterRef,filterRef] }])
   assert.equal((await call({ ...identity, ...bad })).status, 400);
+for (const invalid of [null, [], 1, {}, { ...revision, instance: 'not-an-instance' },
+  { ...revision, sequence: 0 }, { ...revision, sequence: 1.5 }, { ...revision, raw: 'secret' }]) {
+  assert.equal((await call({ ...searched, revision: invalid })).status, 400);
+}
+assert.equal((await call({ ...searched, exportOnly: true, revision })).status, 400);
+assert.equal((await call({ ...searched, facet: { field: 'column_1' }, revision })).status, 400);
 const accepted = views.length;
 for (const filter of [null, [], 'Major', {chartId:'table_1',index:1}, {chartId:'chart_1',index:-1},
   {chartId:'chart_1',index:1.5}, {chartId:'chart_1',index:110}, {chartId:'chart_1',index:1,member:'alarm_severity'}]) {

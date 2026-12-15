@@ -1,5 +1,5 @@
 import type { createDariTools, PluginContext, SessionLike, ToolExec } from '@local/dari-model';
-import { validTableOptions } from '@local/dari-model';
+import { validPageRevision, validTableOptions, validTrendRequest } from '@local/dari-model';
 
 type Drill = ReturnType<typeof createDariTools>['drill'];
 type View = ReturnType<typeof createDariTools>['view'];
@@ -51,8 +51,9 @@ function isView(value: unknown, session: Session): value is Parameters<View>[0] 
     const search = Object.hasOwn(v, 'search');
     const filter = Object.hasOwn(v, 'filter');
     const options = Object.fromEntries(Object.entries(v).filter(([key]) =>
-      !['action','page','filter','search','version','sessionId','deliveryId','actionId','chartId'].includes(key)));
+      !['action','page','filter','search','version','sessionId','deliveryId','actionId','chartId','revision'].includes(key)));
     if (!validTableOptions(options)) return false;
+    if (Object.hasOwn(v, 'revision') && (!validPageRevision(v.revision) || options.facet || options.exportOnly)) return false;
     if (search && (typeof v.search !== 'string' || !v.search || v.search.length > 128 ||
         v.search !== v.search.trim() || /[\p{Cc}\u2028\u2029]/u.test(v.search))) return false;
     if (!filter) return true;
@@ -65,6 +66,7 @@ function isView(value: unknown, session: Session): value is Parameters<View>[0] 
   if (v.action === 'profile' && /^table_(?:[1-9]|1[0-6])$/.test(v.chartId)) return count === 6;
   if (!/^chart_[1-9]\d*$/.test(v.chartId)) return false;
   if (v.action === 'profile' || v.action === 'children') return count === 6;
+  if (v.action === 'trend') return validTrendRequest(v);
   return v.action === 'view' && count === 8 &&
     [v.from, v.to].every(day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day));
 }

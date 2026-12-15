@@ -2,6 +2,10 @@
 
 围绕模型知识发现和有类型数据流水线的插件。分析稿扩展名为 .dari，语言定义和编译器位于独立 dari 仓的 dari-core/dari workspace，插件提供知识导航、图表展现、附件发布与 Answer 投递。
 
+## 能力规划
+
+在本地 IC SQLite 工作区，`dari_capability` 的 `discover` 操作探测当前模型允许的站点汇总。`plan` 接受业务目标和用户提供的租户名称。成功后用同一个 `plan_ref` 调用 `dari_check` 和 `dari_submit`。每个会话只保存一份计划，十分钟有效。未指定租户、匹配多义、历史采样或口径冲突时按回执处理。详见[工作方法](src/help/workflow.md)。
+
 ## 分析稿
 
 `data` 声明可缓存数据节点，`let` 命名节点内部计划；`query_remote!` 由模型 check_type 证明，`tree!` 编排展现。上界、字段、业务类型、可空性、图表映射在检查期验证；执行绑定已经检查的参数化 SQL。

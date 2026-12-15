@@ -44,13 +44,19 @@ for(const [from,to] of [['demo::D','demo::Base::ALL'],['demo::Base','demo::D']])
 }
 Reflect.deleteProperty(graph,'abstractDatasetUnions');
 assert.match(routes.output.render({} as never,routeValue as never)[0].text!,/demo::D → demo::D/);
-await assert.rejects(route('datasets/d','demo::D'),/Use a public Dataset symbol/);
-await assert.rejects(route('datasets/demo::D','demo::D'),/Use a public Dataset symbol/);
-await assert.rejects(route('demo::DRow','demo::D'),/Unknown published Dataset/);
-await assert.rejects(route('demo::D','demo::D',['datasets/d']),/Use a public Dataset symbol/);
+for(const [from,to,via,code] of [
+ ['datasets/d','demo::D',undefined,'route-invalid-symbol'],
+ ['datasets/demo::D','demo::D',undefined,'route-invalid-symbol'],
+ ['demo::DRow','demo::D',undefined,'route-unknown-dataset'],
+ ['demo::D','demo::D',['datasets/d'],'route-invalid-symbol'],
+] as const){
+ const receipt=await route(from,to,via&&[...via]) as {ok:boolean;error:{code:string}};
+ assert.equal(receipt.ok,false);
+ assert.equal(receipt.error.code,code);
+}
 const info=await call('dari_kg_info',{ids:['datasets/d']}) as any;
 assert.equal(info.data.items[0].dataset,'d');assert(!('dimensions' in info.data.items[0].facts));
-await assert.rejects(call('dari_kg_routes',{dataset:'d'}));
+assert.equal(((await call('dari_kg_routes',{dataset:'d'})) as any).error.code,'route-invalid-arguments');
 assert.equal((await call('dari_kg_info',{ids:['datasets/d/dimensions/id']}) as any).data.items[0].dimension,'id');
 const aliases=guidedTools([],knowledge,createManuals(),async points=>Object.fromEntries(points.map(point=>[
  point.id,point.kind==='Symbol'?{knowledgeId:'datasets/d'}:{dataset:'demo::D',rowType:'demo::DRow'},
@@ -64,7 +70,7 @@ const {apply}=await import('../src/index.ts');
 const registered:ToolDefinition[]=[];const disposers:(()=>void)[]=[];
 apply({get(){},logger:{info(){}},tools:{register(t:ToolDefinition){registered.push(t);}},effect(fn:()=>unknown){const d=fn();if(typeof d==='function')disposers.push(d as ()=>void);},on(){return ()=>{};}} as never,{});
 try {
- assert.deepEqual(registered.map(t=>t.name).sort(),tools.map(t=>t.name).sort());
+ assert.deepEqual(registered.map(t=>t.name).sort(),[...tools.map(t=>t.name),'dari_resolve_tenant','dari_object_context','dari_capability'].sort());
  const infoTool=registered.find(t=>t.name==='dari_kg_info')!;
  const infoValue=await call('dari_kg_info',{ids:['datasets/d/dimensions/id']});
  const infoText=infoTool.output.render({} as never,infoValue as never).map(b=>b.text??'').join('');

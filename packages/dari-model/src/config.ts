@@ -20,6 +20,8 @@ export const DEFAULTS = {
 
 /** 工作区 dari.json 里插件认得的声明。 */
 export interface DataSeerDeclaration {
+  businessPolicies?: unknown;
+  onlinePolicy?: unknown;
   domain?: string;
   model?: string;
   dataFile?: string;
@@ -32,8 +34,13 @@ export interface DataSeerDeclaration {
 
 /** 部署 profile 的默认设置与宿主集成配置（VA 配置见 src/va.ts）。 */
 export interface PluginConfig extends DataSeerDeclaration {
+  /** Deployment-only. Enables the isolated definition tool profile. */
+  definitionAccess?:readonly {sessionId:string;domain:string;store:string;snapshot:string;
+    tenant:string;permissions:string[];bindings:Record<string,string|number>;preview?:number}[];
   /** `dialect` 缺省由 `postgresEnv` 推导；`uqlExecutor` 是导出 openUqlExecutor 的模块路径，供 uql 方言执行 */
   dari?: { service?:string; integration?:string; postgresEnv?:string; maxConcurrentExecutions?:number; dialect?:RemoteDialect; uqlExecutor?:string; locale?:'zh-CN'|'en-US' };
+  /** 仅部署方配置的客户全名到别名的映射，不接受工作区文件覆盖。 */
+  tenantAliases?: Readonly<Record<string, readonly string[]>>;
   vocabularyHelper?: boolean;
   vaPreset?: string;
   vaReasoningEffort?: string;
@@ -41,6 +48,8 @@ export interface PluginConfig extends DataSeerDeclaration {
 
 /** 解析后的运行设置：domain / model 是必需非空字符串，其余都有落点。 */
 export interface Settings {
+  businessPolicies?: unknown;
+  onlinePolicy?: unknown;
   domain: string;
   model: string;
   dataFile: string | undefined;
@@ -121,6 +130,8 @@ export function resolveSettings(root: string, config: PluginConfig | undefined):
     dataFile: workspace.dataFile ?? config?.dataFile,
     workspaceRoot: root,
     workspaceFile: workspace.file,
+    ...(Object.hasOwn(workspace.declaration,'businessPolicies')&&{businessPolicies:workspace.declaration.businessPolicies}),
+    ...(Object.hasOwn(workspace.declaration,'onlinePolicy')&&{onlinePolicy:workspace.declaration.onlinePolicy}),
   };
   // 部署的执行审批策略由管理员控制。
   if(config?.requireRunApproval!==undefined)settings.requireRunApproval=config.requireRunApproval;

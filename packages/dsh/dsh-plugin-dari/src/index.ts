@@ -1,15 +1,22 @@
+import {installReleasedHost} from './released-host.ts';
 // Workspace-scoped ontology: domain summary, fixed knowledge cards and DARI analysis.
 // Vocabulary assistance and standalone help manuals complement model facts.
 
 export { createProjector } from '@local/dari-model';
+export { installDomainTool } from './domain-tool.ts';
 export type { JsonValue, ProjectRule, Projector } from '@local/dari-model';
 export { buildOption, CHART_WIDTH, plotHeight } from '@local/dari-model';
 export { renderEchartsSvg } from '@local/dari-model';
 export { renderMarkdown } from '@local/dari-model';
 
 import { parentPort, workerData } from 'node:worker_threads';
+import { DatabaseSync } from 'node:sqlite';
+import { groupedCapability, validatedGroupExecutor, readContributors, resolveTopologyContext,checkedDetail,readMean,runRelated } from '@local/dari-model';
+import { createTenantTool } from './tenant-resolution.ts';
+import { createCapabilityTool } from './capability-tool.ts';
 import { createServiceHandler, runService } from '@local/dari/service';
-import { createIntegration, deviceQuery, planDeviceDrill, planTablePage, tableQuery, navigationQuery, dateRange, rebindDates } from '@local/dari-model';
+import { createIntegration, deviceQuery, planDeviceDrill, planTablePage, tableQuery, navigationQuery, dateRange, rebindDates,
+  planTrend, trendQuery } from '@local/dari-model';
 import { createKnowledge, preflightInteractions, snapshotProfiles } from '@local/dari-model';
 import { loadUqlExecutor } from '@local/dari-model';
 import type { ModelDialect } from '@local/dari-model';
@@ -26,6 +33,10 @@ import type { PluginConfig } from '@local/dari-model';
 export const inject = ['tools', 'systemPrompt'];
 
 export function apply(ctx: PluginContext, config: PluginConfig = {}): void {
+  if(config.definitionAccess!==undefined){
+    installReleasedHost(ctx,config.definitionAccess);
+    return;
+  }
   const log: LogFn = (message) => {
     try {
       const logger = ctx.logger;
@@ -54,6 +65,23 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): void {
   const drillEnabled = createDrillRoute(ctx, (...args) => definitions.drill(...args), (...args) => definitions.view(...args));
   const definitions = createTools({ knowledge, va, timeContext, log, config, drillEnabled, attachments:()=>ctx.get('attachments'), approval:()=>ctx.get('approval'), filePolicy:()=>ctx.get('sandboxPolicy') });
   ctx.effect(() => definitions.dispose);
+  const {objects} = definitions;
+  if (objects && !config.dari?.uqlExecutor && !config.requireRunApproval) {
+    definitions.push(createTenantTool(knowledge, config), objects.tool,
+      createCapabilityTool(knowledge,config,definitions.capability,()=>ctx.get('approval'),()=>ctx.get('attachments')));
+    // No raw data, names or IDs in the system prompt. The tool must recheck
+    // the current session and snapshot after a user follows up on a click.
+    const dispose = ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
+      const result = await next();
+      const session = context.agent?.session;
+      if (!session || !objects.hasClick(session)) return result;
+      return {...result, sections:[...result.sections, {
+        name:'dari:selection', interpolate:false,
+        text:'用户在本会话打开过一个档案。若本轮指向所选对象，先用 dari_object_context({}) 核对最近选择。用户明确指定的对象优先，不把上次选择套用到新问题。'
+      }]};
+    });
+    ctx.effect(() => dispose);
+  }
   for (const definition of guidedTools(definitions, knowledge, manuals, definitions.infoContracts)) {
     const dispose = ctx.tools.register(definition);
     if (typeof dispose === 'function') ctx.effect(() => dispose);
@@ -90,6 +118,10 @@ if (parentPort && workerData?.dariModelWorker === true) {
   const handle = createServiceHandler(integration, undefined, undefined, undefined, preflightInteractions);
   port.on('message', async ({id, request}) => {
     try {
+      if (request.method === 'capability') {
+        port.postMessage({id, result: groupedCapability(integration, request.goal, request.onlinePolicy, request.businessPolicies)});
+        return;
+      }
       if (request.method === 'checkDrill') {
         deviceQuery(integration, request.source, request.selection, true);
         port.postMessage({id, result: true});
@@ -99,7 +131,9 @@ if (parentPort && workerData?.dariModelWorker === true) {
       if (request.method === 'prepare') {
         integration.bridge.startProofs();
         try {
-          if (request.profile) navigationQuery(integration, request.profile, true);
+          if (request.meanDetail) checkedDetail(integration,request.source);
+          else if (request.trend) trendQuery(integration, request.trend, true, request.source);
+          else if (request.profile) navigationQuery(integration, request.profile, true, request, request.source);
           else if (request.table) tableQuery(integration, request.source, request.table, request.page, true);
           else if (request.selection) deviceQuery(integration, request.source, request.selection, true);
           else await createServiceHandler(integration, undefined, undefined, undefined, undefined,
@@ -121,6 +155,16 @@ if (parentPort && workerData?.dariExecutionWorker === true) {
   const port = parentPort;
   port.on('message', async ({request}) => {
     try {
+      if (request.method === 'topologyContext') {
+        if (workerData.dialect !== 'Sqlite' || workerData.postgresEnv || workerData.uqlExecutor) throw Error('IC SQLite required');
+        const db = new DatabaseSync(request.database, {readOnly:true, allowExtension:false});
+        try {
+          db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; BEGIN');
+          const result = resolveTopologyContext(db, request.target, request.maxRows);
+          port.postMessage({result});
+        } finally { db.close(); }
+        return;
+      }
       const integration = await createIntegration({
         proofs: request.proofs,
         database: request.database,
@@ -129,19 +173,31 @@ if (parentPort && workerData?.dariExecutionWorker === true) {
         uql: await loadUqlExecutor(workerData.uqlExecutor, { model: request.model }),
       });
       try {
-        const result = request.profile ? navigationQuery(integration, request.profile, false, request)
+        const scan = request.grouped && !request.related && request.method === 'resolve' ? validatedGroupExecutor(integration) : undefined;
+        const result = request.related ? runRelated(integration,request.source,request.context,request.related)
+          : request.method==='meanDetail' ? readMean(integration,request.source,request.context,request.contributors)
+          : request.method==='contributors' ? readContributors(integration,request.source,request.contributors)
+          : request.trend ? trendQuery(integration, request.trend, false, request.source)
+          : request.profile ? navigationQuery(integration, request.profile, false, request, request.source)
           : request.table ? tableQuery(integration, request.source, request.table, request.page, false)
           : request.method === 'devices' ? deviceQuery(integration, request.source, request.selection, false)
-          : await createServiceHandler(integration, request.enableDrill ? line => {
+          : await createServiceHandler(scan ? {...integration, executor:scan.model} : integration, request.enableDrill ? line => {
               const plan = planDeviceDrill(line);
-              return plan && { ...plan, range: dateRange(line), sourceAt: line.sourceAt };
+              return plan && { ...plan, range: dateRange(line), sourceAt: line.sourceAt, trend: planTrend(line, plan) };
             } : undefined, request.enableDrill ? planTablePage : undefined,
             request.rebind ? rebindDates(request.rebind) : undefined, undefined,
             request.enableDrill ? snapshotProfiles : undefined)(request);
         await integration.close();
+        if (scan && result && typeof result === 'object') Object.assign(result,{
+          groupPreview:scan.preview, ...(scan.truncated && {groupRows:scan.rows})
+        });
         port.postMessage({result});
       } catch (error) {
         await integration.close();
+        if (request.trend && error instanceof Error && error.message === 'Trend row budget' && 'stats' in error) {
+          port.postMessage({result: {limited: true, stats: error.stats}});
+          return;
+        }
         throw error;
       }
     } catch (error) {
@@ -149,3 +205,5 @@ if (parentPort && workerData?.dariExecutionWorker === true) {
     }
   });
 }
+
+export {installDefinitionHost} from './definition-host.ts';

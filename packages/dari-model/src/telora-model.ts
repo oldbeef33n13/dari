@@ -238,6 +238,8 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             return {sql,rankSql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined};
     }
     return {model,bind,stats,contract,codecs,codecModuleSource:contract.codec_module,
+        solve(input:unknown){return request('ontology/model',{method:'capability.solve',input});},
+        observation(method:'inventory'|'catalog'|'discover'|'explain'|'verify',input:unknown){return request('ontology/model',{method:'capability.'+method,input});},
         proofs(){return {contract,implementationId,dialect,virtualSubDatasets,abstractDatasetUnions,relationPaths,...(displayLabels && {displayLabels}),expansions:[...expansions],templates:[...(templates??[])]};},
         startProofs(){expansions.clear();templates=new Map();},
         resetProofs(){templates=undefined;},

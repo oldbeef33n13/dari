@@ -53,7 +53,7 @@ export function moveEntryTool(options:{knowledge:Knowledge;approval?:()=>Approva
       const decision=await approval.request({agent:exec.agent,toolName:'move_entry',callId:exec.callId,reason:`移动 ${relative(root,src)} → ${relative(root,sink)}`,signal:exec.signal});
       if(decision!=='allowed-once')throw new Error('move_entry was not approved');
       const after=validate();
-      if(before.dev!==after.dev||before.ino!==after.ino||before.mtimeMs!==after.mtimeMs||before.ctimeMs!==after.ctimeMs)
+      if(before.dev!==after.dev||before.ino!==after.ino||before.size!==after.size||before.mtimeMs!==after.mtimeMs||before.ctimeMs!==after.ctimeMs)
         throw new Error('move_entry src changed while awaiting approval; retry');
       renameSync(src,sink);
       return {moved:true,src:relative(root,src),sink:relative(root,sink)};

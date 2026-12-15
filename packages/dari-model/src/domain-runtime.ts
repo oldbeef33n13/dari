@@ -1,0 +1,201 @@
+import {facts} from './result-facts.ts';
+import {decisions,fingerprint,type Ratio,type Authority,type Definitions,type Decision} from './semantic-decision.ts';
+import {randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
+
+export type Rows=Record<string,unknown>[];
+type Compiled={
+  description?:unknown;
+  evidence:unknown; steps:string[]; drillable:string[];operators?:unknown[];
+  run():{coverage?:unknown;rows:Record<string,Rows>; drill(goal:string,row:Rows[number]):unknown};
+};
+export type DomainProvider={
+  catalog:Record<string,string>; backend:string;
+  definitions?:Definitions;
+  revision?:string;
+  expressions?:unknown;
+  temporal?:unknown;
+  compile(goals:string[],expression?:unknown,temporal?:unknown):Compiled;
+  close():void|Promise<void>;
+};
+export type Publication={id:string;version:string;open(tenant:string):DomainProvider|Promise<DomainProvider>};
+const name=(v:unknown):v is string=>typeof v==='string'&&/^[a-z][a-z0-9_]{0,63}$/.test(v);
+function requireThat(ok:unknown,code:string):asserts ok {if(!ok)throw Error(code)}
+
+// Publication is a trusted host operation. No tool operation installs modules.
+export function createDomainRegistry(){
+  const entries=new Map<string,Publication>();
+  function register(publication:Publication){
+    const {id,version,open}=publication;
+    requireThat(name(id)&&typeof version==='string'&&!!version.trim()&&typeof open==='function','INVALID_PUBLICATION');
+    requireThat(!entries.has(id),'DOMAIN_EXISTS');
+    const entry={id,version,open};
+    entries.set(id,entry);
+    return ()=>{if(entries.get(id)===entry)entries.delete(id)};
+  }
+  async function connect(tenant:string,allowed:string[],host:Authority={}){
+    const resolver=decisions(host);
+    const limit=host.preview??Number.MAX_SAFE_INTEGER;
+    requireThat(Number.isSafeInteger(limit)&&limit>0,'INVALID_LIMIT');
+    requireThat(typeof tenant==='string'&&tenant.trim()&&Array.isArray(allowed)&&allowed.length&&
+      allowed.every(id=>entries.has(id))&&new Set(allowed).size===allowed.length,'INVALID_SCOPE');
+    const selected=allowed.map(id=>entries.get(id)!);
+    const active=new Map<string,{entry:Publication;provider:DomainProvider;snapshot:string}>();
+    let closed=false;
+    type Pending={decision?:Decision;ref:string;domain:string;goals:string[];proof:unknown;checked:boolean;expression?:unknown;temporal?:unknown};
+    let pending:Pending|undefined;
+    let result:{ratios?:Record<string,Ratio>;receipt:Record<string,unknown>;decision?:Decision;ref:string;domain:string;value:ReturnType<Compiled['run']>;drillable:string[]}|undefined;
+    async function close(){
+      if(closed)return;
+      closed=true;
+      resolver.clear();
+      result=pending=undefined;
+      const providers=[...active.values()];
+      active.clear();
+      await Promise.all(providers.map(async x=>x.provider.close()));
+    }
+    try{
+      for(const entry of selected){
+        const provider=await entry.open(tenant);
+        active.set(entry.id,{entry,provider,snapshot:randomUUID()});
+        requireThat(Object.keys(provider.catalog).length&&Object.entries(provider.catalog).every(([k,v])=>name(k)&&
+          typeof v==='string'&&v.trim())&&provider.backend,'INVALID_CATALOG');
+      }
+    }catch(e){await close();throw e}
+    function invoke(input:unknown){return dispatch(input)}
+    function confirm(...args:Parameters<typeof resolver.review>){
+      requireThat(!closed,'SESSION_CLOSED');
+      const {domain,decision,scope}=resolver.review(...args);
+      const plan=dispatch({action:'plan',domain,intent:decision.intent},decision);
+      if('status' in plan&&plan.status==='Planned'){
+        try{resolver.remember(domain,decision,scope)}catch(e){pending=undefined;throw e}
+      }
+      return plan;
+    }
+    function dispatch(input:unknown,selection?:Decision){
+      requireThat(!closed,'SESSION_CLOSED');
+      requireThat(input&&Object.getPrototypeOf(input)===Object.prototype,'INVALID_INPUT');
+      const args=input as Record<string,unknown>;
+      const {action,domain,ref,goal,row}=args;
+      const goals=args.goals;
+      const shape=(...keys:string[])=>requireThat(isDeepStrictEqual(Object.keys(args).sort(),['action',...keys].sort()),'INVALID_INPUT');
+      const current=(id:unknown)=>{
+        requireThat(name(id)&&active.has(id),'UNKNOWN_DOMAIN');
+        const binding=active.get(id)!;
+        requireThat(entries.get(id)===binding.entry,'DOMAIN_REVOKED');
+        return binding.provider;
+      };
+      if(action==='discover'){
+        shape();
+        return structuredClone({domains:selected.filter(e=>entries.get(e.id)===e).map(({id,version})=>{
+          const {catalog,backend,expressions,temporal,definitions}=current(id);
+          return {id,version,catalog,backend,definitions,...(expressions?{expressions}:{}),...(temporal?{temporal}:{})};
+        })});
+      }
+      if(action==='summarize'){
+        shape('ref','cells');
+        requireThat(result&&ref===result.ref,'INVALID_RESULT');
+        current(result.domain);
+        const verified=facts(result.value.rows,args.cells,result.ratios);
+        return {ref,receipt:structuredClone(result.receipt),facts:verified,
+          summary:'仅列所选结果行，未合并不同分母。'+verified.map(x=>x.text).join('。')};
+      }
+      if(action==='drill'){
+        shape('ref','goal','row');
+        requireThat(result&&ref===result.ref,'INVALID_RESULT');
+        current(result.domain);
+        requireThat(name(goal)&&result.drillable.includes(goal)&&typeof row==='number'&&Number.isSafeInteger(row)&&row>=0&&
+          row<result.value.rows[goal].length,'INVALID_POINT');
+        return {receipt:structuredClone(result.receipt),members:structuredClone(result.value.drill(goal,result.value.rows[goal][row]))};
+      }
+      const planning=action==='plan';
+      requireThat(planning||action==='check'||action==='submit','INVALID_ACTION');
+      if(planning){
+        pending=undefined;
+        resolver.clear();
+        const deciding=Object.hasOwn(args,'intent');
+        const dynamic=Object.hasOwn(args,'expression');
+        const timed=Object.hasOwn(args,'temporal');
+        if(deciding){
+          shape('domain','intent',...('followup' in args?['followup']:'reconsider' in args?['reconsider']:[]));
+          requireThat(!('reconsider' in args)||args.reconsider===true,'INVALID_INPUT');
+        }
+        else shape('domain',dynamic?'expression':timed?'temporal':'goals');
+        const provider=current(domain);
+        const {catalog,expressions,temporal,definitions:defs}=provider;
+        requireThat(name(domain),'UNKNOWN_DOMAIN');
+        if(deciding){
+          const intent=args.intent;
+          requireThat(name(intent)&&defs?.intents&&Object.hasOwn(defs.intents,intent),'UNKNOWN_INTENT');
+          if('followup' in args)requireThat(result&&result.domain===domain&&args.followup===result.ref&&
+            result.decision?.intent===intent,'INVALID_RESULT');
+          const spec=defs.intents[intent];
+          requireThat(spec.options.every(o=>Object.hasOwn(catalog,o.goal)),'UNKNOWN_GOAL');
+          for(const option of spec.options){
+            try{provider.compile([option.goal])}
+            catch(error){
+              const code=error instanceof Error?error.message:'';
+              return {status:code==='MISSING_DATA'?'Unavailable':'Blocked'};
+            }
+          }
+          const resolution=resolver.resolve(domain,intent,fingerprint([active.get(domain)!.entry.version,defs]),
+            spec,'followup' in args?result?.decision:undefined,selection,defs.defaults?.[intent],args.reconsider===true);
+          if(!('decision' in resolution)||!resolution.decision)return resolution;
+          const decision=resolution.decision;
+          pending={domain,goals:decision.goals,decision,ref:randomUUID(),proof:null,checked:false};
+        }else if(dynamic){
+          requireThat(expressions,'EXPRESSIONS_UNAVAILABLE');
+          requireThat(args.expression!==undefined,'INVALID_EXPRESSION');
+          pending={domain,goals:['expression'],expression:args.expression,ref:randomUUID(),proof:null,checked:false};
+        }else if(timed){
+          requireThat(temporal,'TEMPORAL_UNAVAILABLE');
+          requireThat(args.temporal!==undefined,'INVALID_TEMPORAL');
+          pending={domain,goals:['temporal'],temporal:args.temporal,ref:randomUUID(),proof:null,checked:false};
+        }else{
+          requireThat(Array.isArray(goals)&&goals.length&&new Set(goals).size===goals.length&&
+            goals.every(g=>name(g)&&Object.hasOwn(catalog,g)),'UNKNOWN_GOAL');
+          requireThat(!Object.values(defs?.intents??{}).some(i=>i.options.some(o=>goals.includes(o.goal))),'INTENT_REQUIRED');
+          pending={domain,goals:[...goals],ref:randomUUID(),proof:null,checked:false};
+        }
+      }else{
+        shape('ref');
+        requireThat(pending&&pending.ref===ref,'INVALID_PLAN');
+      }
+      const ticket=pending!;
+      pending=undefined;
+      requireThat(action!=='submit'||ticket.checked,'CHECK_REQUIRED');
+      const provider=current(ticket.domain);
+      const version=active.get(ticket.domain)!.entry.version;
+      if(!planning&&ticket.decision){
+        const d=ticket.decision;
+        const spec=provider.definitions?.intents?.[d.intent];
+        const fixed=d.source.startsWith('confirmed:')||d.source==='followup';
+        const validation=spec&&resolver.resolve(ticket.domain,d.intent,fingerprint([version,provider.definitions]),spec,
+          undefined,fixed?d:undefined,provider.definitions?.defaults?.[d.intent]);
+        requireThat(validation&&'decision' in validation&&isDeepStrictEqual(validation.decision,d),'POLICY_CHANGED');
+      }
+      const {steps,evidence,drillable,operators=[],description,run}=provider.compile([...ticket.goals],ticket.expression,ticket.temporal);
+      const receipt={domain:ticket.domain,version,definition:provider.definitions?.version,rules:provider.definitions?.rules,
+        snapshot:fingerprint(provider.revision??active.get(ticket.domain)!.snapshot),decision:ticket.decision,
+        goals:ticket.goals,description,policy:fingerprint(provider.definitions??{}),plan:fingerprint(evidence)};
+      const proof=structuredClone({receipt,steps,evidence,drillable,operators,description,backend:provider.backend});
+      requireThat(drillable.every(g=>ticket.goals.includes(g)),'INVALID_DRILL');
+      if(!planning)requireThat(isDeepStrictEqual(ticket.proof,proof),'STALE_PLAN');
+      if(action!=='submit'){
+        pending={...ticket,expression:structuredClone(ticket.expression),temporal:structuredClone(ticket.temporal),proof,checked:!planning};
+        return structuredClone({receipt,status:planning?'Planned':'Checked',ref:ticket.ref,domain:ticket.domain,
+          goals:ticket.goals,backend:provider.backend,steps,drillable,operators,...(description?{description}:{})});
+      }
+      const value=run();
+      requireThat(isDeepStrictEqual(Object.keys(value.rows).sort(),[...ticket.goals].sort())&&
+        Object.values(value.rows).every(Array.isArray),'INVALID_RESULT');
+      const counts=Object.fromEntries(Object.entries(value.rows).map(([g,rows])=>[g,{total:rows.length,shown:Math.min(limit,rows.length)}]));
+      const preview=Object.fromEntries(Object.entries(value.rows).map(([g,rows])=>[g,rows.slice(0,limit)]));
+      result={ratios:structuredClone(provider.definitions?.ratios),receipt:structuredClone({...receipt,counts,coverage:value.coverage}),decision:ticket.decision,ref:randomUUID(),domain:ticket.domain,value,drillable:[...drillable]};
+      return {ref:result.ref,domain:ticket.domain,receipt:structuredClone(result.receipt),rows:structuredClone(preview)};
+    }
+    return {invoke,close,confirm,review:resolver.review};
+  }
+  return {register,connect};
+}
+export type DomainSession=Awaited<ReturnType<ReturnType<typeof createDomainRegistry>['connect']>>;

@@ -1,23 +1,25 @@
 import {
  decodeTableRows,encodeIntent,proofTarget,same,verifyReceipt,
- type Binding,type IntentType,type ModelCheckPort,type ModelExecutionPort,type Program,
+ type Binding,type CategorySource,type IntentType,type ModelCheckPort,type ModelExecutionPort,type Program,
  type QueryExprType,type SqlRow,type TableSource,type Type
 } from '@local/dari-core';
 import {deviceProjection,unionPageIntent} from './union-page.ts';
 
 import {deviceKind,entityRule} from './entity-catalog.ts';
 import {resourceKinds} from './device-profile.ts';
+import {siteAlarmPolicy,siteAlarmShape,type SiteAlarmAddress} from './site-alarm-drill.ts';
 
 export type EntityColumn={domain:string;index:number;kind?:string};
 type Selection={id:string}|null;
 export type TableProfiles={
+ internalBreakdown?:{column:number;groups:SiteAlarmAddress[];declarationAt?:number};
  internalEntities?:(EntityColumn&{ids:(string|null)[];kinds?:(string|null)[]})[];
  // Compatibility for callers of the original internalDevices projection.
  internalProfileColumn?:number;internalDevices?:Selection[];
  internalAlarmColumn?:number;internalAlarms?:Selection[];
 };
 type Link=EntityColumn&{key:string;kindKey?:string;checkOwner?:boolean};
-type Projection={intent:IntentType;hidden:string[];links:Link[]};
+type Projection={intent:IntentType;hidden:string[];links:Link[];missing?:Link[]};
 const unwrap=(e:QueryExprType|undefined)=>e?.kind==='call'&&e.name==='deny_none'?e.args[0]:e;
 
 // Resolve a projected field back to its checked member. Only identity columns
@@ -40,6 +42,14 @@ export function profileProjection(q:IntentType,keys:string[],union=false,checker
  }
  const leaf=q.branches?.[0]??q;
  if(leaf.branches||leaf.pair||leaf.regroup)return out;
+ // Sorting or limiting an already projected join may introduce an outer
+ // query with no projection. Its columns are the inner record unchanged.
+ // Keep the wrapper (including all predicates and limits) and attach the
+ // verified keys to the inner read only. Never cross a regroup or union.
+ if(leaf!==q&&q.steps.every(s=>['filter','order_by','take'].includes(s.kind))){
+  const projection=profileProjection(leaf,keys,false,checker);
+  return {...projection,intent:{...q,branches:[projection.intent]}};
+ }
  const data=leaf.nodes[leaf.root]?.dataset;
  const project=leaf.steps.find(s=>s.kind==='project'),outer=q.steps.find(s=>s.kind==='project');
  if(!data||project?.value.kind!=='record'||outer?.value.kind!=='record')return out;
@@ -142,7 +152,12 @@ export function profileProjection(q:IntentType,keys:string[],union=false,checker
    return ref?.kind==='member'&&ref.node===node&&ref.member.symbol===member;
   });
   const existing=projected(key);
-  if(!existing&&!canAdd)continue;
+  if(!existing&&!canAdd){
+   // A name alone cannot identify a grouped entity. Preflight may explain
+   // the missing key but must never add it to the authored grouping.
+   (out.missing??=[]).push({index,key,domain});
+   continue;
+  }
   let kindKey:string|undefined;
   if(domain==='device'&&key==='main_device_id'){
    kindKey=projected('resource_kind');
@@ -225,6 +240,23 @@ export function snapshotProjection(b:Binding,keys:string[],checker?:ModelCheckPo
  return out;
 }
 
+// Keep the original bound inputs and selected group on the server. Labels
+// and display order are not identities. Only allow an unambiguous count.
+function alarmGroups(source:TableSource|CategorySource,rows:SqlRow[],key:string){
+ const shape=siteAlarmShape(source.binding);
+ if(!shape||!source.name||key!==shape.count||!rows.length||rows.length>110)return;
+ const groups:SiteAlarmAddress[]=[],ids=new Set<string>();
+ for(const row of rows){
+  const id=row[shape.siteKey],name=row[shape.siteName],count=row[shape.count];
+  if(typeof id!=='string'||!id.trim()||id.length>512||ids.has(id)||
+     typeof name!=='string'||!name.trim()||name.length>512||
+     typeof count!=='number'||!Number.isSafeInteger(count)||count<1)return;
+  ids.add(id);
+  groups.push({domain:'site-alarm-drill',id,name,count,binding:source.name,parameters:source.parameters});
+ }
+ return groups;
+}
+
 // A top-N snapshot has no page action. Capture its identity in the very
 // same read as the visible rows, preserving the authored order and limit.
 // Never put supplemental columns into the program, Markdown or attachment.
@@ -232,6 +264,14 @@ export function snapshotProfiles(program:Program,executor?:ModelExecutionPort){
  const checker=program.model;
  const reads=new Map<unknown,ModelExecutionPort['execute']>();
  const captured=new Map<string,SqlRow[]>();
+ const fulfilledDrills=new Set<number>();
+ function breakdown(source:CategorySource|TableSource,rows:SqlRow[],key:string){
+  if(!source.name)return;
+  const {enabled,declarationAt}=siteAlarmPolicy(program.interactions,source.name,key,source.view);
+  if(!enabled)return;
+  const groups=alarmGroups(source,rows,key);
+  return groups&&{groups,...(declarationAt!==undefined&&{declarationAt})};
+ }
  for(const f of program.answerFigures??[]){
   if(!checker||f.kind!=='Table'||f.nested)continue;
   const b=program.bindings.get(f.source);
@@ -263,6 +303,18 @@ export function snapshotProfiles(program:Program,executor?:ModelExecutionPort){
     const read=reads.get(plan);
     return read?read(plan,parameters,total):executor.execute(plan,parameters,total);
    }}:executor,
+  fulfilledDrills,
+  collectCategory(source:CategorySource){
+   const {valueColumn,column,rows,categories}=source;
+   if(!valueColumn||siteAlarmShape(source.binding)?.siteName!==column||
+      source.interactions?.some(i=>i.kind==='filter'&&i.source===source.name&&i.field===column&&(!i.view||i.view===source.view)))return;
+   const drill=breakdown(source,rows,valueColumn);
+   if(!drill||!categories.length||new Set(categories.map(c=>c.index)).size!==categories.length||
+      new Set(categories.map(c=>c.label)).size!==categories.length||
+      categories.some(c=>!drill.groups[c.index]))return;
+   if(drill.declarationAt!==undefined)fulfilledDrills.add(drill.declarationAt);
+   return {...drill,labels:categories.map(c=>c.label),groups:categories.map(c=>drill.groups[c.index])};
+  },
   collect(source:TableSource,values:unknown){
    const rows=captured.get(source.name)??values;
    if(!source.preview||!Array.isArray(rows)||!rows.length||rows.length!==source.preview.rows.length)return;
@@ -270,7 +322,16 @@ export function snapshotProfiles(program:Program,executor?:ModelExecutionPort){
    const projection=snapshotProjection(source.binding,keys,checker);
    if(!projection||keys.length!==source.preview.headers.length)return;
    const profiles=addresses(projection,rows,keys,false,checker);
-   if(profiles.internalEntities?.some(column=>column.ids.some(Boolean)))return profiles;
+   const shape=siteAlarmShape(source.binding);
+   if(shape){
+    const column=keys.indexOf(shape.count);
+    const drill=column<0?undefined:breakdown(source,rows,shape.count);
+    if(drill){
+     if(drill.declarationAt!==undefined)fulfilledDrills.add(drill.declarationAt);
+     profiles.internalBreakdown={column,...drill};
+    }
+   }
+   if(profiles.internalBreakdown||profiles.internalEntities?.some(column=>column.ids.some(Boolean)))return profiles;
   }
  };
 }

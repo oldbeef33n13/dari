@@ -4,7 +4,12 @@ import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-const code = stripTypeScriptTypes(fs.readFileSync(new URL('../src/client.ts', import.meta.url), 'utf8'));
+import { createInteractionRuntime } from '../src/reactive-runtime.ts';
+import { pairTrends } from '../src/trend-runtime.ts';
+
+// Provide the same runtime binding that tsdown inlines in the browser bundle.
+const code = stripTypeScriptTypes(fs.readFileSync(new URL('../src/client.ts', import.meta.url), 'utf8'))
+  .replace(/^import .* from "\.\/(?:reactive|trend)-runtime\.js";/gm, '');
 const imageHref = '/attachments/%E5%9B%BE%20%28a%29%23%3F%25/chart_2.svg';
 const original = '![图 2：CPU\\|日均](' + imageHref + ')';
 const before = '前文\n\n![图 1](chart_1.svg)';
@@ -40,7 +45,7 @@ function client({ message = source, text = answer, json = JSON.stringify(payload
     },
   };
   const context = {
-    URL, AbortController, AbortSignal,
+    URL, AbortController, AbortSignal, createInteractionRuntime, pairTrends,
     window: {
       location: { href: 'https://demo.test/chat', origin: 'https://demo.test' },
       __ModuleLoader__: { load({ factory }) { plugin = factory(id => id === 'react' ? React : { MarkdownText: 'md' }); } },
@@ -808,6 +813,93 @@ test('both endpoints and subsequent profile tickets stay scoped to their parent 
   ui.dispose();
 });
 
+function reactiveAnswer() {
+  const { text, payload } = linkedAnswer();
+  const dimension = 'dimension_1';
+  payload.reactive = { version: 1, bindings: [] };
+  for (const chart of payload.charts) {
+    chart.link.dimension = dimension;
+    for (const target of chart.link.targets) {
+      const table = payload.tables.find(t => t.id === target);
+      table.links.find(link => link.chartId === chart.id).dimension = dimension;
+      payload.reactive.bindings.push({ source: chart.id, target, dimension, origin: 'inferred' });
+    }
+  }
+  return { text, payload };
+}
+
+test('new plans require a target choice, retain sibling requests and reject corrupt dependencies', async () => {
+  const { text, payload } = reactiveAnswer();
+  const ui = client({ text, json: JSON.stringify(payload) });
+  await ui.flush();
+  const [bar, a, pie, b] = ui.mounts.map(m => m.host);
+  const updates = [];
+  b.link.subscribe(item => updates.push(item?.label));
+  bar.link.select('chart_1', 1);
+  bar.link.select('chart_1', 1, 'table_3');
+  assert.deepEqual(updates, [undefined]);
+  bar.link.setTarget('table_2');
+  bar.link.select('chart_1', 1);
+  assert.deepEqual(updates, [undefined, '重要']);
+  const page = { action: 'page', page: 0, filter: { chartId: 'chart_1', index: 1 } };
+  const signal = new AbortController().signal;
+  await b.view('page-b', page, signal);
+  const first = ui.requests.at(-1);
+  pie.link.select('chart_2', 0);
+  assert.equal(first.signal.aborted, false);
+  await assert.rejects(a.view('page-a', page, signal));
+  bar.link.setTarget('table_1');
+  assert.equal(first.signal.aborted, true);
+  assert.deepEqual(updates, [undefined, '重要', undefined]);
+  await a.view('page-a', page, signal);
+  assert.deepEqual(JSON.parse(ui.requests.at(-1).body).revision, JSON.parse(first.body).revision);
+  a.link.clear();
+  assert.equal(bar.link.target(), 'table_1');
+  ui.dispose();
+  for (const change of [
+    plan => { plan.version = 2; }, plan => { plan.bindings[0].dimension = 'dimension_2'; },
+    plan => { plan.bindings[0].target = 'table_3'; }, plan => { plan.bindings.splice(1, 1); },
+    plan => { plan.bindings.push(plan.bindings[0]); }, plan => { plan.bindings[1].origin = 'declared'; },
+  ]) {
+    const copy = structuredClone(payload);
+    change(copy.reactive);
+    const broken = client({ text, json: JSON.stringify(copy) });
+    await broken.flush();
+    assert.equal(broken.mounts[0].host.link, undefined);
+    broken.dispose();
+  }
+});
+
+test('a selection survives late table mounting and temporary remounts but not instance disposal or source failure', () => {
+  const scope = new AbortController(), routes = new Map([['chart_1', {
+    targets: ['table_1'], labels: ['提示', '重要'], dimension: 'dimension_1',
+  }]]);
+  const state = createInteractionRuntime(routes, scope.signal, true);
+  const chartMount = new AbortController();
+  const chart = state.connect('chart_1', {}, chartMount.signal);
+  chart.select('chart_1', 1);
+  const labels = [];
+  const first = new AbortController();
+  const table = state.connect('table_1', {}, first.signal);
+  table.subscribe(value => labels.push(value?.label));
+  chartMount.abort();
+  chart.clear();
+  assert.deepEqual(labels, ['重要']);
+  const second = state.connect('table_1', {}, new AbortController().signal);
+  second.subscribe(value => labels.push(value?.label));
+  first.abort();
+  table.clear();
+  assert.deepEqual(labels, ['重要', '重要']);
+  const source = state.connect('chart_1', {}, new AbortController().signal);
+  source.select('chart_1', 0);
+  assert.equal(labels.at(-1), '提示');
+  state.fail('chart_1');
+  assert.equal(labels.at(-1), undefined);
+  scope.abort();
+  source.select('chart_1', 1);
+  assert.equal(labels.length, 4);
+});
+
 test('links require a uniquely matched source, actual categories and reciprocal server table declarations', async () => {
   for (const change of [
     c => { c.figure.type = 'GroupedBarChart'; },
@@ -841,4 +933,63 @@ test('links require a uniquely matched source, actual categories and reciprocal 
   await ui.flush();
   assert.ok(ui.mounts.every(m => !m.host.link));
   ui.dispose();
+});
+
+test('paired trends commit together, ignore late replies, cancel and restore after a partial response', async () => {
+  const make = (id, peer) => ({
+    id, range: { actionId: 'range-' + id, from: '2026-12-08', to: '2026-12-14', zone: 'Asia/Shanghai', limit: 500 },
+    trend: { version: 1, peer, actionId: 'query-' + id }, rows: [{ category: '2026-12-08', value: 42 }],
+  });
+  const a = make('chart_1', 'chart_2'), b = make('chart_2', 'chart_1');
+  const scope = new AbortController(), lifetime = new AbortController();
+  assert.equal(pairTrends(a, { ...b, trend: { ...b.trend, peer: 'chart_3' } }, scope.signal), undefined);
+  const connect = pairTrends(a, b, scope.signal);
+  const events = [];
+  const read = (id, request, signal) => new Promise(resolve => {
+    const updates = request.items.map(item => {
+      const original = item.id === a.id ? a : b;
+      const range = { ...original.range, from: request.from, to: request.to };
+      return { chart: { ...original, range }, unit: item.mode === 'auto' ? 'day' : item.mode };
+    });
+    events.push({ id, request, signal, finish: (partial = false) =>
+      resolve({ updates: partial ? updates.slice(0, 1) : updates, stats: { points: updates.length } }) });
+  });
+  const left = connect(a.id, read, lifetime.signal), right = connect(b.id, read, lifetime.signal);
+  let first, second;
+  left.subscribe(state => { first = state; });
+  right.subscribe(state => { second = state; });
+  left.setLinked(true);
+  left.setRange('2026-12-10', a.range.to);
+  right.setRange('2026-12-11', a.range.to);
+  left.setRange('2026-12-10', a.range.to);
+  assert.ok(events[0].signal.aborted && events[1].signal.aborted);
+  assert.deepEqual(events.map(e => e.request.revision.sequence), [1, 2, 3]);
+  const before = first.chart;
+  events[2].finish(true);
+  await tick();
+  assert.ok(first.error && second.error);
+  assert.equal(first.chart, before);
+  assert.equal(second.chart, b);
+  left.setRange('2026-12-12', a.range.to);
+  events[3].finish();
+  await tick();
+  events[0].finish();
+  events[1].finish();
+  await tick();
+  for (const state of [first, second]) assert.equal(state.chart.range.from, '2026-12-12');
+  left.setMode('hour');
+  assert.ok(first.busy && !second.busy);
+  assert.equal(events[4].request.items.length, 1);
+  left.cancel();
+  assert.ok(events[4].signal.aborted);
+  events[4].finish();
+  await tick();
+  assert.equal(first.mode, 'day');
+  assert.equal(first.unit, 'day');
+  left.setRange('2026-12-13', a.range.to);
+  scope.abort();
+  assert.ok(events[5].signal.aborted);
+  events[5].finish();
+  await tick();
+  assert.equal(second.chart.range.from, '2026-12-12');
 });

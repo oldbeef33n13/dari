@@ -1,5 +1,8 @@
 import {availableParallelism} from 'node:os';
+import {randomUUID} from 'node:crypto';
+import {bindCapability} from './capability-receipt.ts';
 import {ExecutionPool} from './execution-pool.ts';
+import {createObjectContext} from './object-context.ts';
 import {answerDelivery} from './answer-delivery.ts';
 import {PluginWorker} from './plugin-worker.ts';
 import {readDariSource} from './source-file.ts';
@@ -14,17 +17,26 @@ import {loadUqlExecutorFactory} from './uql-executor.ts';
 import {resolveDialect} from './dialect.ts';
 import {renderDiagnostics,type AnswerChart,type LineChartData,type CategoryFilter,type CheckedInteraction} from '@local/dari-core';
 import {describeInteractions,columnPolicies} from './interaction-manifest.ts';
-import {validTableOptions,type TableOptions} from './table-page.ts';
+import {compileInteractions,pageInputs,type InteractionIR,type PageProof} from './interaction-ir.ts';
+import type {TableOptions} from './table-page.ts';
 import {deviceActions,snapshot} from './device-actions.ts';
+import type {ContributorPlan,GroupRow} from './grouped.ts';
+import {contributorActions} from './contributor-actions.ts';
+import {relatedActions} from './related-results.ts';
+import type {RelatedPlan} from './related-queries.ts';
 import type {DevicePlan,DeviceSelection,DevicePage} from './device-query.ts';
 import type {Address as ProfileSelection,NavDetail} from './navigation-types.ts';
 import {profileTitle} from './entity-catalog.ts';
 import type {TableProfiles} from './table-profiles.ts';
+import type {SiteAlarmAddress} from './site-alarm-drill.ts';
 import type {TablePlan,TablePage,TableBlock} from './table-page.ts';
 import {bindRange,viewActions,type DateRange,type Rebind} from './view-actions.ts';
 
-type Plan=DevicePlan&{range?:DateRange;sourceAt?:number};
-type ChartBlock={chart:AnswerChart;plan?:Plan};
+import type {TrendPlan,TrendSelection} from './trend-query.ts';
+import {trendHandler} from './trend-views.ts';
+
+type Plan=DevicePlan&{range?:DateRange;sourceAt?:number;trend?:TrendPlan};
+type ChartBlock={chart:AnswerChart;plan?:Plan;breakdown?:{labels:string[];groups:SiteAlarmAddress[];declarationAt?:number}};
 function chartsOf(result:{chartBlocks?:ChartBlock[];interactionChart?:AnswerChart;lineAction?:Plan}):ChartBlock[]{
  return result.chartBlocks??(result.interactionChart?[{chart:result.interactionChart,plan:result.lineAction}]:[]);
 }
@@ -99,9 +111,10 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   throw Error('DARI maxConcurrentExecutions must be between 1 and 100');
  const execution=new ExecutionPool(maxConcurrentExecutions,
   onClose=>new PluginWorker('',remote,onClose,true));
+ const objects=dialect==='Sqlite'&&!c.service&&!c.integration?createObjectContext(options.knowledge,execution):undefined;
  const submitQueues=new Map<string,Promise<unknown>>();
  let pendingSubmits=0;
- function submit(env:ReturnType<typeof environment>,request:{source:string;method:string;context:unknown;clientTimeZoneStatus:unknown;enableDrill?:boolean;selection?:DeviceSelection;profile?:ProfileSelection;table?:TablePlan;page?:number;rebind?:Rebind},signal?:AbortSignal){
+ function submit(env:ReturnType<typeof environment>,request:{source:string;method:string;context:unknown;clientTimeZoneStatus:unknown;enableDrill?:boolean;selection?:DeviceSelection;profile?:ProfileSelection;table?:TablePlan;page?:number;rebind?:Rebind;trend?:TrendSelection},signal?:AbortSignal){
   if(options.config?.service)return worker(env.entry.settings.dataFile??'',env.entry.settings.model).request(request);
   signal?.throwIfAborted();
   if(closed||pendingSubmits>=maxConcurrentExecutions+32)throw Error('DARI submit queue is unavailable');
@@ -109,7 +122,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   const previous=submitQueues.get(env.key);
   const task=(previous?.catch(()=>{})??Promise.resolve()).then(async()=>{
    signal?.throwIfAborted();
-   const proofs=await modelRequest(env.entry,{method:'prepare',source:request.source,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextPhase:'submit',enableDrill:request.enableDrill,selection:request.selection,profile:request.profile,table:request.table,page:request.page},signal);
+   const proofs=await modelRequest(env.entry,{method:'prepare',meanDetail:request.method==='meanDetail',source:request.source,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextPhase:'submit',enableDrill:request.enableDrill,trend:request.trend,selection:request.selection,profile:request.profile,table:request.table,page:request.page},signal);
    signal?.throwIfAborted();
    if(closed)throw Error('DARI tools disposed');
    return execution.request({...request,proofs,model:env.entry.settings.model,database:needsDataFile?env.entry.settings.dataFile:undefined},signal);
@@ -131,31 +144,88 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   const zone=options.timeContext.zones.get(session);
   return {entry,key,context:{...context,timeZone:zone?.kind==='resolved'?zone.timeZone:null},clientTimeZoneStatus:zone?.kind??'missing'};
  }
+ const drafts=new WeakMap<object,{ref:string;source:string;stamp:string;expires:number;checked:boolean;contributors?:ContributorPlan;required:string[];related?:RelatedPlan;replay:()=>void}>();
+ const canPlan=!!objects&&!c.uqlExecutor;
+ const canDrill=(exec:ToolExec)=>!c.service&&dialect==='Sqlite'&&exec.agent&&
+  'inject' in exec.agent&&typeof exec.agent.inject==='function'&&options.drillEnabled?.(exec);
+ async function capability(exec:ToolExec,goal?:Record<string,string|number>,required:string[]=[],additions?:unknown[]){
+  const {entry}=environment(exec,false);
+  const session=exec.agent!.session!;
+  const stamp=snapshot(entry);
+  if(!canPlan||!stamp)throw Error('当前工作区不支持能力规划');
+  const rules=entry.settings.businessPolicies;
+  if(additions&&rules!==undefined&&!Array.isArray(rules))return {status:'Blocked',code:'INVALID_CATALOG'};
+  const businessPolicies=additions?[...(Array.isArray(rules)?rules:[]),...additions]:rules;
+  const result=await modelRequest(entry,{method:'capability',goal,onlinePolicy:entry.settings.onlinePolicy,businessPolicies},exec.signal);
+  exec.signal?.throwIfAborted();
+  if(snapshot(options.knowledge.ensureWorkspace(exec))!==stamp)throw Error('工作区已变化，请重新发现');
+  if(!goal||result.status!=='Proven')return result;
+  const ref=randomUUID();
+  const contributors:ContributorPlan|undefined=result.contributors;
+  if(required.length&&(!canDrill(exec)||
+     !required.every(metric=>contributors?.actions.some(a=>a.metric===metric))))
+   return {status:'Blocked',code:'DRILL_UNAVAILABLE'};
+  const checked=result.evidence.find((e:{kind:string})=>e.kind==='Checked')?.keys;
+  const execution={source:result.source,contributors,required,related:result.related};
+  let binding:ReturnType<typeof bindCapability>;
+  try{
+   binding=bindCapability({plan:result.plan,contract:result.contract,related:result.related,checked,
+     actions:contributors?.actions.map(a=>a.metric)??[]},execution);
+  }catch{return {status:'Blocked',code:'CAPABILITY_MISMATCH'};}
+  drafts.set(session,{ref,stamp,...execution,expires:Date.now()+10*60_000,checked:false,replay:binding.replay});
+  return {status:'Proven',plan_ref:ref,plan:result.plan,checked,
+   capability:{...binding.receipt,sessionDrill:!!contributors?.actions.length&&!!canDrill(exec)},
+   drillCandidates:contributors?.actions.map(({metric,set,label})=>({metric,set,label}))??[]};
+ }
+ function draft(exec:ToolExec,ref:string,submit:boolean){
+  const session=exec.agent?.session;
+  const item=session&&drafts.get(session);
+  let current;
+  try{current=snapshot(options.knowledge.ensureWorkspace(exec));}catch{current=undefined;}
+  if(!item||ref!==item.ref||item.expires<=Date.now()||item.stamp!==current)
+   throw Error('STALE_PLAN：请用 dari_capability 重新发现、规划并检查，保留原口径。');
+  if(submit&&!item.checked)throw Error('CHECK_REQUIRED：先用同一 plan_ref 调用 dari_check。');
+  item.replay();
+  return item;
+ }
  const pathUsage='Pass the path of an existing .dari file inside the workspace in src_path. Relative and absolute paths are accepted. Example: { "src_path": "/path/of/source.dari" }.';
  const pathParameters={type:'object' as const,properties:{src_path:{type:'string' as const,description:pathUsage}},required:['src_path'],additionalProperties:false};
+ const analysisParameters=canPlan?{type:'object',properties:{...pathParameters.properties,
+  plan_ref:{type:'string',description:'Current session reference issued by dari_capability. Check before submit.'}},additionalProperties:false}:pathParameters;
  const tools:ToolDefinition[]=[...(['check','resolve'] as const).map(method=>({
-  name:'dari_'+(method==='resolve'?'submit':method),description:pathUsage+' '+(method==='check'?'Check the complete .dari file without reading business rows. Uses external model type proof for query_remote! and internal proof for tree!.':'Check and execute a .dari file, publish its artifacts and deliver the unique Answer as a visible conversation message. Do not repeat the delivered Answer. The tool receipt includes displayed chart/table/value data for analysis. If delivery is unavailable, forward the returned Answer verbatim; add observations separately.'),
-  parameters:pathParameters,output,
-  async execute(args:{src_path:string},exec:ToolExec){
-   if(Object.keys(args).some(k=>k!=='src_path'))throw Error('Only src_path is accepted');
+  name:'dari_'+(method==='resolve'?'submit':method),description:pathUsage+(canPlan?' Or pass only plan_ref from dari_capability.':'')+' '+(method==='check'?'Check the complete .dari file without reading business rows. Uses external model type proof for query_remote! and internal proof for tree!.':'Check and execute a .dari file, publish its artifacts and deliver the unique Answer as a visible conversation message. Do not repeat the delivered Answer. The tool receipt includes displayed chart/table/value data for analysis. If delivery is unavailable, forward the returned Answer verbatim; add observations separately.'),
+  parameters:analysisParameters,output,
+  async execute(args:{src_path?:string;plan_ref?:string},exec:ToolExec){
+   if(Object.keys(args).length!==1||!(typeof args.src_path==='string'||canPlan&&typeof args.plan_ref==='string'))
+    throw Error(canPlan?'Only src_path or plan_ref is accepted. Pass exactly one.':'Only src_path is accepted.');
    exec.signal?.throwIfAborted();
+   const item=args.plan_ref===undefined?undefined:draft(exec,args.plan_ref,method==='resolve');
+   if(item?.required.length&&!canDrill(exec))
+    throw Error('DRILL_UNAVAILABLE 当前会话不能提供所需下钻。');
    if(method==='check'){
     const env=environment(exec,false);
-    const result=await modelRequest(env.entry,{method,source:source(env.entry.root,args.src_path),context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus,
-     preflight:!c.service&&dialect==='Sqlite'&&!!options.drillEnabled},exec.signal);
+    const result=await modelRequest(env.entry,{method,source:item?.source??source(env.entry.root,args.src_path!),context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus,
+     preflight:!item&&!c.service&&dialect==='Sqlite'&&!!options.drillEnabled},exec.signal);
     exec.signal?.throwIfAborted();
+    if(item){
+     draft(exec,item.ref,false).checked=true;
+     result.preflight='站点汇总在执行时逐页核验。表格最多预览 110 行，超出时另附全部站点 JSON。';
+     if(item.contributors)result.preflight+=' 候选下钻（以交付回执为准）'+item.contributors.actions.map(a=>a.label).join('、');
+    }
     return {text:'Succeed\n-------\n'+result.types.map((t:any)=>'- '+t.name+': '+t.type+(typeof t.maxRows==='number'?'（静态上界 '+t.maxRows+' 行）':'')).join('\n')+(result.warnings?'\n\n'+result.warnings:'')+(result.preflight?'\n\n'+result.preflight:'')};
    }
    const env=environment(exec);
    if(!env.entry.settings.dataFile&&needsDataFile)throw Error('DARI requires the workspace dataFile');
    if(env.entry.settings.requireRunApproval)throw Error('DARI execution is unavailable when requireRunApproval is enabled');
    const stamp=options.drillEnabled&&!c.service&&dialect==='Sqlite'?snapshot(env.entry):undefined;
-   const request={method,tableStatistics:true,source:source(env.entry.root,args.src_path),locale:c.locale,context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus,contextContractId:'dari-context/v2',enableDrill:!!stamp,enableTables:true};
+   const request={method,...(item?{grouped:true,related:item.related}:{}),tableStatistics:true,source:item?.source??source(env.entry.root,args.src_path!),locale:c.locale,context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus,contextContractId:'dari-context/v2',enableDrill:!!stamp,enableTables:true};
    const ticket=reserve(exec.agent!.session,request.source);
    if(ticket?.notice)return {text:ticket.notice};
    try{
+   if(item)drafts.delete(exec.agent!.session!);
    const result=await submit(env,request,exec.signal);
    exec.signal?.throwIfAborted();
+   if(item&&item.stamp!==snapshot(options.knowledge.ensureWorkspace(exec)))throw Error('STALE_PLAN：数据已变化，请重新规划。');
    if(typeof result.dataDocument!=='string'||typeof result.deliveryId!=='string')throw Error('DARI service must provide deliveryId and dataDocument');
    const links=new Map<string,string>(),fileUrls=new Map<string,string>(),artifacts=result.artifacts as Record<string,string>;
    const publish=async(name:string,content:string)=>{const attachments=options.attachments?.();if(!attachments)throw Error('Attachments service unavailable');const file=await attachments.saveFile({name,data:Buffer.from(content)});const path=attachments.fileHostPath(file);if(!path)throw Error('Attachment has no displayable path');fileUrls.set(name,pathToFileURL(path).href);links.set(name,encodeURI(path).replaceAll('(','%28').replaceAll(')','%29').replaceAll('#','%23').replaceAll('?','%3F'));};
@@ -164,6 +234,13 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
    let answer=result.answer as string;for(const [file,url]of links)answer=answer.replaceAll(']('+file+')',']('+url+')');
    const agent=exec.agent as {inject?:(message:unknown)=>void}|undefined;
    const notices:string[]=result.warnings?[result.warnings]:[];
+   if(item&&result.groupRows){
+    const name=result.deliveryId+'-sites.json';
+    await publish(name,JSON.stringify(result.groupRows));
+    const note='表格仅为预览，完整站点汇总共 '+result.groupRows.length+' 行，见 JSON 附件。';
+    answer+='\n\n'+note+' [全部站点]('+links.get(name)+')';
+    notices.push(note);
+   }
    if(typeof agent?.inject!=='function')return {text:[...notices,'Answer delivery unavailable; forward the following Markdown verbatim:',answer].join('\n\n')};
    const deliveryId=result.deliveryId;
    await publish(deliveryId+'-data.md',result.dataDocument);
@@ -175,25 +252,31 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
     ordinal:1,total:result.tableAction.total,original:result.tableAction.original,plan:result.tableAction
    }]:[]);
    const drills=new Map<string,ReturnType<typeof actions.register>>();
+   let requiredVerified=!item?.required.length;
    if(figures.length||blocks.length){
     const extraActions:string[]=[];
     try{
      const name=deliveryId+'-interaction.json';
      const session=exec.agent!.session;
-     const enabled=!!(stamp&&(figures.some(block=>block.plan)||blocks.some(block=>block.plan||block.profiles))&&options.drillEnabled?.(exec));
+     const enabled=!!(stamp&&(item?.contributors||figures.some(block=>block.plan||block.breakdown)||blocks.some(block=>block.plan||block.profiles))&&options.drillEnabled?.(exec));
+     if(item?.contributors&&!enabled)notices.push('当前会话无法打开贡献设备或端口，已保留站点汇总。');
      // Derive child tickets only on a successful read, scoped to the original
      // table or chart. The identity, kind and relation never cross the wire.
-     function registerProfile(chartId:string,profile:ProfileSelection):string{
+     let publishing=true;
+     function registerProfile(chartId:string,profile:ProfileSelection,sourceAlarm?:ProfileSelection):string{
       if(!stamp||!enabled)throw Error('Profiles unavailable');
-      return views.register({session,stamp,deliveryId,chartId},'profile',async(_,s)=>{
+      const actionId=views.register({session,stamp,deliveryId,chartId},'profile',async(_,s)=>{
        const {title,fields,note,links=[]}:NavDetail=await submit(env,{...request,method:'profile',profile},s);
        s.throwIfAborted();
        if(links.length>128)throw Error('Too many related actions');
        return {title,fields:fields.map(({label,value})=>({label,value})),...(note&&{note}),
         ...(links.length&&{links:links.map(({label,group,target,fieldIndex})=>({
-         label,...(group&&{group}),...(fieldIndex!==undefined&&{fieldIndex}),profileId:registerProfile(chartId,target)
+         label,...(group&&{group}),...(fieldIndex!==undefined&&{fieldIndex}),
+         profileId:registerProfile(chartId,target,profile.domain==='alarm'&&target.domain==='device'?profile:undefined)
         }))})};
-      });
+      },objects?()=>objects.opening(session,stamp,profile,sourceAlarm):undefined);
+      if(publishing)extraActions.push(actionId);
+      return actionId;
      }
      async function bindChart(data:LineChartData&{id:string},imageHref:string,input:Plan|undefined,signal?:AbortSignal,previous?:string):Promise<Record<string,unknown>>{
       const {id,title,unit}=data;
@@ -201,7 +284,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
       const base={id,imageHref,title,unit,rows,...(data.colors&&{colors:data.colors})};
       if(!enabled||!stamp||!input)return base;
       const identity={session,stamp,deliveryId,chartId:id};
-      const {range,sourceAt,...device}=input;
+      const {range,sourceAt,trend,...device}=input;
       const {targets,points,binding,axes,metric,parameters,domain}=device;
       const point=points.find(p=>p!==null);
       const approved:DevicePlan['targets']=[];
@@ -266,12 +349,17 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
       return {...info,range:{actionId,from:range.from,to:range.to,zone:range.zone,limit:range.limit}};
      }
      const charts:Record<string,unknown>[]=[];
-     for(const {chart,plan} of figures){
+     for(const {chart,plan,breakdown} of figures){
       const {id,title}=chart;
       const imageHref=links.get(id+'.svg');
       if(!imageHref||!/^chart_[1-9]\d*$/.test(id)||figures.filter(block=>block.chart.id===id).length!==1)continue;
       if(chart.kind==='figure'){
-       charts.push({id,title,imageHref,kind:'figure',figure:chart.figure});
+       const history=enabled&&chart.figure.type==='BarChart'&&breakdown?.groups.length&&snapshot(env.entry)===stamp?{
+        labels:breakdown.labels,counts:breakdown.groups.map(g=>g.count),
+        ids:breakdown.groups.map(g=>registerProfile(id,g))
+       }:undefined;
+       if(history&&breakdown?.declarationAt!==undefined)declared.add(id);
+       charts.push({id,title,imageHref,kind:'figure',figure:chart.figure,...(history&&{breakdown:history})});
        continue;
       }
       try{
@@ -284,16 +372,41 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
        charts.push(await bindChart(chart,imageHref,undefined,exec.signal));
       }
      }
+     // Group only two complementary, individually verified day views. Keep
+     // the old range tickets intact for clients without the trend runtime.
+     if(enabled&&stamp){
+      const grouped=new Map<string,Parameters<typeof trendHandler>[0]>();
+      for(const {chart:data,plan} of figures){
+       if(data.kind==='figure'||!plan?.trend||!plan.range)continue;
+       const entry=charts.find(c=>c.id===data.id);
+       const dateAction=(entry?.range as {actionId?:string})?.actionId;
+       if(!dateAction||typeof entry?.imageHref!=='string'||(!entry.drill&&!entry.drills))continue;
+       const group=grouped.get(plan.binding)??[];
+       const {trend,range,sourceAt,...device}=plan;
+       group.push({data,imageHref:entry.imageHref,trend,plan:device,dateAction});
+       grouped.set(plan.binding,group);
+      }
+      for(const pair of grouped.values()){
+       const run=trendHandler(pair,(trend,signal)=>submit(env,{...request,method:'trend',trend},signal),bindChart);
+       if(!run)continue;
+       for(const [i,{data:{id}}] of pair.entries()){
+        const entry=charts.find(c=>c.id===id)!;
+        const actionId=views.register({session,stamp,deliveryId,chartId:id},'trend',run);
+        extraActions.push(actionId);
+        entry.trend={version:1,peer:pair[1-i].data.id,actionId};
+       }
+      }
+     }
      const tables:Record<string,unknown>[]=[];
      const used=new Set<number>();
-     const targets=new Map<string,{targets:string[];labels:string[];dimension:string;explicit:string[]}>();
-     const dimensions=new Map<string,string>();
+     const pages=new Map<string,PageProof>();
+     let ir:InteractionIR;
      for(const {ordinal,original,total,preview,plan:table,profiles,filters=[],entity=[],keys=[]} of blocks.slice(0,16)){
       if(!ordinal||!Number.isSafeInteger(ordinal)||ordinal<1||ordinal>16||used.has(ordinal)||!original)continue;
       used.add(ordinal);
       const id='table_'+ordinal;
       let policies:ReturnType<typeof columnPolicies>|undefined;
-      function bindProfiles({internalEntities:columns=[]}:TableProfiles,exportOnly=false){
+      function bindProfiles({internalEntities:columns=[],internalBreakdown}:TableProfiles,exportOnly=false){
        if(!enabled||!stamp)return {};
        policies??=columnPolicies(entity,columns,keys,notices);
        const result:Record<string,unknown>={};
@@ -316,6 +429,14 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
          return tickets.get(address)!;
         })}];
        });
+       if(internalBreakdown&&!exportOnly){
+        const {column,groups}=internalBreakdown;
+        if(!entries.some(entry=>entry.column===column)){
+         if(internalBreakdown.declarationAt!==undefined)declared.add(id+'.'+column);
+         entries.push({column,type:'site-alarm-drill',label:c.locale==='en-US'?'View count details':'查看统计明细',
+          ids:groups.map(g=>registerProfile(id,g))});
+        }
+       }
        if(entries.length)result.entities=entries;
        return result;
       }
@@ -323,45 +444,23 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
       // never suppress other tables or widen a grouped or explicitly limited query.
       if(enabled&&stamp&&table){
        try{
-        const allowed=filters.filter(f=>charts.some(c=>c.id===f.chartId&&c.kind==='figure'));
         const identity={session,stamp,deliveryId,chartId:id};
         const readPage=async(page:number,signal?:AbortSignal,filter?:TablePlan['filter'],search?:string,options:TableOptions={})=>{
-         if(!validTableOptions(options))throw Error('Invalid table controls');
          const {exportOnly,...query}=options;
          const data:TablePage=await submit(env,{...request,method:'page',table:{...table,...query,filter,search,internalProfiles:true},page},signal);
-         const {internalEntities,internalDevices,internalProfileColumn,internalAlarms,internalAlarmColumn,...visible}=data;
+         const {internalEntities,internalDevices,internalProfileColumn,internalAlarms,internalAlarmColumn,internalBreakdown,...visible}=data;
          return data.facet?visible:{...visible,...bindProfiles(data,exportOnly)};
         };
         const first=await readPage(0,exec.signal);
         if(first?.total!==total||snapshot(env.entry)!==stamp)throw Error('Stale table');
         const actionId=views.register(identity,'page',(req,signal)=>{
-         if(req.action!=='page'||!Number.isSafeInteger(req.page)||req.page<0||req.page>=Math.ceil(total/(req.size??25)))throw Error('Invalid page');
-         const {page,search,filter,chartId,sessionId,action,deliveryId,actionId,version,...options}=req;
-         if(filter===undefined)return readPage(page,signal,undefined,search,options);
-         const refs=Array.isArray(filter)?filter:[filter];
-         const seen=new Set<string>();
-         const conditions=refs.map(({chartId,index})=>{
-          const selection=allowed.find(f=>f.chartId===chartId);
-          if(!selection||!Number.isSafeInteger(index)||index<0||index>=selection.values.length||seen.has(selection.member))
-           throw Error('Invalid chart selection');
-          seen.add(selection.member);
-          return {member:selection.member,value:selection.values[index]};
-         });
-         if(!conditions.length)throw Error('Missing chart selection');
-         return readPage(page,signal,conditions.length===1?conditions[0]:conditions,search,options);
+         if(req.action!=='page')throw Error('Invalid page');
+         const {page,search,options,filter}=pageInputs(ir,req);
+         return readPage(page,signal,filter,search,options);
         });
         extraActions.push(actionId);
-        const linked=allowed.map(({chartId,labels,member,declarationAt,preferred})=>{
-         let dimension=dimensions.get(member);
-         if(!dimension){dimension='dimension_'+(dimensions.size+1);dimensions.set(member,dimension);}
-         const link=targets.get(chartId)??{targets:[],labels,dimension,explicit:[]};
-         if(preferred)link.targets.unshift(id);
-         else link.targets.push(id);
-         if(declarationAt!==undefined)link.explicit.push(id);
-         targets.set(chartId,link);
-         return {chartId,labels,dimension};
-        });
-        tables.push({id,actionId,original,...first,search:true,...(linked.length?{links:linked}:{})});
+        pages.set(id,{query:table.name,filters});
+        tables.push({id,actionId,original,...first,search:true});
         continue;
        }catch{exec.signal?.throwIfAborted();}
       }
@@ -369,19 +468,49 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
       // They have no action ID, cannot fetch more rows and remain usable on replay.
       if(preview&&preview.rows.length<=total){
        const {headers,rows,locale,localized}=preview;
+       const proof=item?.contributors;
+       const registerMember=(run:(s:AbortSignal)=>Promise<unknown>)=>{
+         const ticket=views.register({session,stamp:stamp!,deliveryId,chartId:id},'profile',(_,s)=>run(s));
+         if(publishing)extraActions.push(ticket);
+         return ticket;
+       };
+       const drill=proof&&enabled&&stamp&&ordinal===1&&snapshot(env.entry)===stamp ?
+        item?.related?relatedActions(result.relatedMembers,proof.actions,registerMember):
+        contributorActions(proof,result.groupPreview,rows,registerMember,(row:GroupRow,set,signal,metric)=>{
+         const detail={...request,method:proof.weight?'meanDetail':'contributors',source:proof.detail,enableDrill:false,
+          contributors:{row,set,metric,domain:proof.domain,union:proof.union,weight:proof.weight,zone:proof.zone,
+            reduction:proof.reduction,threshold:proof.threshold,condition:proof.condition}};
+         return submit(env,detail,signal);
+        }):undefined;
+       if(ordinal===1&&item?.required.length){
+        if(!enabled||!proof||!stamp||snapshot(env.entry)!==stamp||(item.related?result.relatedMembers:result.groupPreview)?.length!==rows.length)
+         throw Error('DRILL_UNAVAILABLE');
+        for(const action of proof.actions){
+         if(!item.required.includes(action.metric))continue;
+         const expected=item.related?result.relatedMembers.filter((row:Record<number,{fields:unknown[]}>)=>row[action.column].fields.length).length:
+          result.groupPreview.filter((row:GroupRow)=>row[action.metric]!=null&&
+          Number(proof.weight&&action.set!=='hits'?row.valid:row[action.set])>0).length;
+         const actual=drill?.find(d=>d.column===action.column)?.ids.filter(Boolean).length??0;
+         if(actual!==expected)throw Error('DRILL_UNAVAILABLE');
+        }
+        requiredVerified=true;
+       }
        tables.push({id,original,snapshot:true,page:0,total:rows.length,headers,rows,
         ...(profiles&&stamp&&snapshot(env.entry)===stamp?bindProfiles(profiles):{}),
+        ...(drill?.length&&{entities:drill}),
         ...(preview.columns?{columns:preview.columns,typedRows:preview.typedRows}:{}),
         ...(total>rows.length?{matchedTotal:total}:{}),...(locale&&localized?{locale,localized}:{})});
       }
      }
-     for(const chart of charts){
-      const link=targets.get(String(chart.id));
-      if(link)chart.link=link;
-     }
+     publishing=false;
+     if(!requiredVerified)throw Error('DRILL_UNAVAILABLE');
      if(charts.length||tables.length){
-      const {manifest,receipt}=describeInteractions(charts,tables,declared);
-      const payload={version:1,deliveryId,manifest,...(charts.length===1?{chart:charts[0]}:charts.length?{charts}:{}),
+      ir=compileInteractions(charts,tables,declared,pages);
+      const {manifest,receipt,reactive,chartLinks,tableLinks}=describeInteractions(ir);
+      for(const chart of charts)chart.link=chartLinks.get(String(chart.id));
+      for(const table of tables)table.links=tableLinks.get(String(table.id));
+      const payload={version:1,deliveryId,manifest,...(reactive.bindings.length?{reactive}:{}),
+       ...(charts.length===1?{chart:charts[0]}:charts.length?{charts}:{}),
        ...(!charts.length&&tables.length===1?{table:tables[0]}:tables.length?{tables}:{})};
       await publish(name,JSON.stringify(payload));
       Object.assign(sourceMessage,{interaction:{version:1,deliveryId,href:fileUrls.get(name)!}});
@@ -392,9 +521,10 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
      for(const id of extraActions)views.forget(id);
      drills.clear();
      exec.signal?.throwIfAborted();
-     // 交互附件可选。保留已经发布的 Markdown、SVG 及报告，仍只投递一次 Answer。
+     // 只有未明确要求下钻的请求可以退回静态交付。
     }
    }
+   if(item?.required.length&&!('interaction' in sourceMessage))throw Error('DRILL_UNAVAILABLE 未能生成交互附件。');
    const missing=new Map<number,string>();
    for(const {chart,plan} of figures){
     if(plan?.declarationAt!==undefined&&!drills.get(chart.id)?.length)
@@ -409,9 +539,9 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   }
  })),{
   name:'dari_renew_context',description:pathUsage+' Start a fresh context time snapshot for this session. Subsequent dari_submit reads current data with the fresh snapshot.',parameters:pathParameters,output,
-  async execute(args:{src_path:string},exec){const env=environment(exec);source(env.entry.root,args.src_path);contexts.delete(env.key);return {text:'Succeed\n-------\nContext renewed'};}
+  async execute(args:{src_path:string},exec){const env=environment(exec);source(env.entry.root,args.src_path);contexts.delete(env.key);objects?.clear(exec.agent!.session);return {text:'Succeed\n-------\nContext renewed'};}
  }];
- return {tools,drill:actions.drill,view:views.run,async infoContracts(points:any[],exec:ToolExec){
+ return {tools,objects,capability,drill:actions.drill,view:views.run,async infoContracts(points:any[],exec:ToolExec){
   exec.signal?.throwIfAborted();const entry=options.knowledge.ensureWorkspace(exec);
   const result=await modelRequest(entry,{method:'inspect',input:points},exec.signal);exec.signal?.throwIfAborted();return result;
  },dispose(){closed=true;actions.clear();views.clear();for(const model of models.values())model.close();execution.close();for(const {child}of workers.values()){child.stdin.end();const timer=setTimeout(()=>{if(child.pid)try{process.kill(-child.pid,'SIGTERM');}catch{}},2000);timer.unref();child.once('exit',()=>clearTimeout(timer));}workers.clear();contexts.clear();}};

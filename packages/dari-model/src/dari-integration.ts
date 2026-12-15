@@ -9,7 +9,7 @@ import type {UqlExecutor} from './uql-executor.ts';
 import {dariHost} from './dari-host.ts';
 import {infoContracts} from './dari-info-contract.ts';
 /** Trusted integration loaded by the independent DARI service/LSP, never by draft source. */
-export async function createIntegration(options:{model?:string;database?:string;postgres?:string;postgresEnv?:string;checkOnly?:boolean;proofs?:ModelProofs;dialect?:ModelDialect;uql?:UqlExecutor}){
+export async function createIntegration(options:{model?:string;database?:string;postgres?:string;postgresEnv?:string;checkOnly?:boolean;pinSnapshot?:boolean;proofs?:ModelProofs;dialect?:ModelDialect;uql?:UqlExecutor}){
  if(!options.model&&!options.proofs)throw Error('DARI ontology integration requires model');
  const connectionString=options.postgres??(options.postgresEnv?process.env[options.postgresEnv]:undefined);
  if(options.postgresEnv&&!connectionString)throw Error('Missing PostgreSQL connection environment variable '+options.postgresEnv);
@@ -30,6 +30,7 @@ export async function createIntegration(options:{model?:string;database?:string;
    registerCalendarFunctions(functions);
    registerSqliteRegexp(functions);
    db=connection;
+   if(options.pinSnapshot)connection.exec('BEGIN; SELECT count(*) FROM sqlite_schema');
   }
   return db;
  }
@@ -112,7 +113,19 @@ export async function createIntegration(options:{model?:string;database?:string;
  }};
  const scalar=(name:string):Type=>({kind:'scalar',name});
  const proofCapture: {startProofs():void; resetProofs():void; proofs():ModelProofs}=bridge;
- return {checker,executor,readOffset,scanOffsets,bridge:proofCapture,options:{host:dariHost,contextContractId:'dari-context/v2',contextType:{kind:'schema',fields:{now:scalar('DateTimeUtc'),epochMillis:scalar('EpochMillis'),timeZone:{kind:'option',inner:scalar('String')}}}},inspect:(points:unknown)=>{
+ if(options.pinSnapshot){
+  try{sqlite()}catch(error){db?.close();await bridge.close();throw error}
+ }
+ return {checker,executor,readOffset,scanOffsets,snapshot,bridge:proofCapture,
+ observation(method:'inventory'|'catalog'|'discover'|'explain'|'verify',input:unknown){
+  if(options.proofs||dialect!=='Sqlite')throw Error('Planning requires the local model');
+  return bridge.observation(method,input);
+ },
+ solve(input:unknown){
+  if(options.proofs||dialect!=='Sqlite')throw Error('Planning requires the local model');
+  return bridge.solve(input);
+ },
+ options:{host:dariHost,contextContractId:'dari-context/v2',contextType:{kind:'schema',fields:{now:scalar('DateTimeUtc'),epochMillis:scalar('EpochMillis'),timeZone:{kind:'option',inner:scalar('String')}}}},inspect:(points:unknown)=>{
   if(!Array.isArray(points))throw Error('inspect expects a list of knowledge points');return infoContracts(bridge.model,points);
  },close:async()=>{db?.close();await Promise.all([postgres?.close(),uql?.close(),bridge.close()]);}};
 }

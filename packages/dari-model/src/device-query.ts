@@ -37,7 +37,7 @@ const nodeMember=(q:IntentType,node:number,key:string)=>{
  if(!m)throw Error('Missing device member');
  return {kind:'member' as const,node,member:m};
 };
-function presentation(type?:Type):number|undefined {
+export function presentation(type?:Type):number|undefined {
  if(!type)return;
  if(type.presentation)return type.presentation.suffix==='%'?type.presentation.multiplier:undefined;
  return presentation(type.inner);
@@ -227,6 +227,14 @@ function recognize(binding:Binding,axes:Axes){
   deviceWeighted:!!perDevice,countKey,site:perDevice?undefined:site};
 }
 
+// Linked trends need the checked metric and sample weight, never the
+// device graph or the internal model nodes used by a device drill.
+export function recognizeDeviceMetric(binding:Binding,axes:Axes){
+ const match=recognize(binding,axes);
+ if(!match||match.dimension||match.deviceWeighted||!match.countKey)return;
+ const {domain,metric,countKey,multiplier}=match;
+ return {domain,metric,countKey,multiplier};
+}
 type Match=NonNullable<ReturnType<typeof recognize>>;
 export function rulesFor(interactions:LineSource['interactions'],name:string,field:string,view?:string){
  const matches=interactions.filter(i=>(!i.kind||i.kind==='drill_down'||i.kind==='drill_path')&&i.source===name&&i.field===field);
@@ -250,7 +258,9 @@ function targetsFor(match:Match,chosen:LineSource['interactions']):Target[]{
 
 // Check only the compiled query and declarations. No rows, display labels,
 // database or additional model requests are needed for this capability check.
-export function inspectDrill(binding:Binding,axes:Axes,rules:LineSource['interactions']):{targets:Target[];reason?:string}{
+export function inspectDrill(binding:Binding,axes:Axes,rules:LineSource['interactions']):{
+ targets:Target[];reason?:string;networkDaily?:{metric:Metric;hasWeight:boolean}
+}{
  const unavailable=(reason:string)=>({targets:[],reason});
  if(rules.some(rule=>!rule.valid))return unavailable('下钻声明无效，请核对字段、视图和已关联的设备或站点。');
  if(rules.some(rule=>rule.mode==='off'))return {targets:[]};
@@ -265,7 +275,11 @@ export function inspectDrill(binding:Binding,axes:Axes,rules:LineSource['interac
   return unavailable('无法验证日均值的采样来源和分组。请按原始采样时间分日，使用同一指标的平均值，只保留能确定归属且不会重复采样的关联。');
  }
  const targets=targetsFor(match,rules);
- if(targets.length)return {targets};
+ if(targets.length){
+  if(match.domain==='network'&&!match.dimension&&!match.deviceWeighted)
+   return {targets,networkDaily:{metric:match.metric,hasWeight:!!match.countKey}};
+  return {targets};
+ }
  if(rules.some(rule=>rule.kind==='drill_path'))
   return unavailable('逐层下钻要求按网络设备类型分日，原查询必须已关联设备和站点，依次展开站点与该站点的设备。');
  if(rules.some(rule=>rule.target==='ic::SITE')&&match.site===undefined)
@@ -273,7 +287,7 @@ export function inspectDrill(binding:Binding,axes:Axes,rules:LineSource['interac
  return unavailable('下钻目标须与原查询中明确关联的设备或站点一致，同一位置不能有冲突的声明。');
 }
 
-function windowFor(raw:unknown,zone:string){
+export function windowFor(raw:unknown,zone:string){
  if(typeof raw!=='string')throw Error('Missing day key');
  const start=calendarBucket(raw,'Day',zone);
  if(!start||Date.parse(start)!==Date.parse(raw))throw Error('Invalid day key');

@@ -1,4 +1,5 @@
 import {inventoryDomains,inventoryQuery} from './inventory-profiles.ts';
+import {siteAlarmDrill,type SiteAlarmAddress} from './site-alarm-drill.ts';
 import {profileQuery} from './device-profile.ts';
 import {deviceTopologyLinks,topologyQuery} from './topology-profiles.ts';
 import type {Address,Backend,Display,NavDetail} from './navigation-types.ts';
@@ -6,8 +7,12 @@ import type {Address,Backend,Display,NavDetail} from './navigation-types.ts';
 // The check and execution workers must dispatch through exactly the same
 // catalog. Device types are read from the model, never supplied by the UI.
 export function navigationQuery(backend:Backend,selection:Address,prepare:boolean,
- {locale,context,clientTimeZoneStatus}:Display={}):NavDetail|undefined{
+ {locale,context,clientTimeZoneStatus}:Display={},source?:string):NavDetail|undefined{
  const display={locale,context,clientTimeZoneStatus};
+ if(selection.domain==='site-alarm-drill'){
+  if(!source)throw Error('Missing originating query');
+  return siteAlarmDrill(backend,selection as SiteAlarmAddress,prepare,display,source);
+ }
  const {domain,id,tenant}=selection;
  if(domain==='network'||domain==='server'||domain==='storage'||domain==='pon'){
   // Preserve the original trend profile (versions, BIOS, device class,

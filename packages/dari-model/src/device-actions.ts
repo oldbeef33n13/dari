@@ -18,7 +18,7 @@ export function snapshot(entry:WorkspaceEntry){
  const {dataFile,model,requireRunApproval,domain}=entry.settings;
  if(!dataFile||!model||requireRunApproval||domain!=='ic')return;
  try{
-  const files=[dataFile,model,dataFile+'.json',dataFile+'-wal',dataFile+'-journal',join(entry.root,'dari.json')];
+  const files=[dataFile,model,dataFile+'.json',dataFile+'-wal',dataFile+'-journal',entry.settings.workspaceFile??join(entry.root,'dari.json')];
   const revisions=files.map((path,i)=>{
    const info=i<2?statSync(path,{bigint:true}):statSync(path,{bigint:true,throwIfNoEntry:false});
    return info?[path,String(info.dev),String(info.ino),String(info.size),String(info.mtimeNs),String(info.ctimeNs)]:null;

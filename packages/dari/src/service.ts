@@ -30,6 +30,8 @@ export function createServiceHandler(integration:import('./integration.ts').Inte
  checkInteractions?:(program:Program)=>string,
  snapshotActions?:(program:Program,executor?:ModelExecutionPort)=>{
   model?:ModelExecutionPort;collect:(source:TableSource,values:unknown)=>unknown;
+  collectCategory?:(source:CategorySource)=>unknown;
+  fulfilledDrills?:ReadonlySet<number>;
  }){
  const programs=new Map<string,Program>();
  return async (request:any)=>{
@@ -83,7 +85,12 @@ export function createServiceHandler(integration:import('./integration.ts').Inte
      // The singular result remains compatible with older hosts. Plans stay inside the service boundary.
      const chartBlocks=run.interactionCharts.map(chart=>{
       const plan=projections.get(chart.id)?.plan;
-      return {chart,...(plan?{plan}:{})};
+      const source=categories.find(c=>c.chartId===chart.id);
+      let breakdown:unknown;
+      if(source&&snapshots?.collectCategory&&!tableBlocks.some(t=>t.filters?.some(f=>f.chartId===chart.id))){
+       try{breakdown=snapshots.collectCategory(source);}catch{/* Keep the chart if the optional proof is unavailable. */}
+      }
+      return {chart,...(plan?{plan}:{}),...(breakdown?{breakdown}:{})};
      });
      const notices=p.warnings.filter(w=>w.code?.startsWith('interaction-'));
      for(const i of p.interactions){
@@ -100,8 +107,8 @@ export function createServiceHandler(integration:import('./integration.ts').Inte
        continue;
       }
       const matches=[...projections.values()].filter(p=>i.source===p.name&&i.field===p.field&&(!i.view||p.view===i.view));
-      if(matches.some(p=>p.plan))continue;
-      const reason=!projectLine?'当前执行环境未启用下钻':!matches.length?'未命中本次可交互的折线图':'当前分组、指标或有效数据行无法按此目标细分';
+      if(snapshots?.fulfilledDrills?.has(i.targetAt)||matches.some(p=>p.plan))continue;
+      const reason=!projectLine&&!snapshots?'当前执行环境未启用下钻':!matches.length?'未命中本次可下钻的图表数值或明细目标':'当前分组、指标或有效数据行无法按此目标细分';
       notices.push({at:i.targetAt,stage:'runtime',severity:'warning',code:'interaction-unavailable',
        message:i.source+'.'+i.field+' → '+i.target+' 已停用。'+reason});
      }

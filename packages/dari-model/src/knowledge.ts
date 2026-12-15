@@ -1,6 +1,6 @@
 import { readBuildInformation } from './service-metadata.ts';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolveSettings, workspaceRootFor } from './config.ts';
 import type { PluginConfig, Settings } from './config.ts';
 import { createSkillRegistration } from './skill.ts';
@@ -32,6 +32,7 @@ export interface WorkspaceEntry {
   runner: Runner | null;
   index: RetrievalIndex | null;
   modelHash: string;
+  modelRevision?: string;
 }
 
 /** 一个数据文件一个执行器，外加它目录里的清单（若有）。 */
@@ -88,7 +89,9 @@ export function createKnowledge({ ctx, log, config, skillContent }: {
     const { root, from } = workspaceRootFor(exec);
     const settings = resolveSettings(root, inherited ?? config);
     const existing = workspaces.get(root);
-    if (existing !== undefined && JSON.stringify(existing.settings) === JSON.stringify(settings)) return existing;
+    const stat = statSync(settings.model,{bigint:true});
+    const modelRevision = [stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join('/');
+    if (existing?.modelRevision === modelRevision && JSON.stringify(existing.settings) === JSON.stringify(settings)) return existing;
     const bytes = readFileSync(settings.model);
     const metadata = readBuildInformation(bytes);
     const presentationFile = `${settings.model}.knowledge-items.json`;
@@ -106,6 +109,7 @@ export function createKnowledge({ ctx, log, config, skillContent }: {
       settings,
       runner: createRunner(settings, log, bytes),
       modelHash: createHash('sha256').update(bytes).digest('hex'),
+      modelRevision,
       index: null, // 检索层：词汇表 + 反向引用索引
     };
     existing?.runner?.dispose();

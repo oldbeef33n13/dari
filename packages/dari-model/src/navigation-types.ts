@@ -3,6 +3,7 @@ import type {CheckOptions,ModelCheckPort,ModelExecutionPort,RemoteResult} from '
 export type Backend={
  checker:ModelCheckPort;
  executor:ModelExecutionPort;
+ scanOffsets?:(plan:unknown,parameters:unknown[],consume:(read:(offset:number,includeTotal?:boolean)=>RemoteResult)=>void)=>void;
  options:CheckOptions;
  readOffset?:(plan:unknown,parameters:unknown[],offset:number,includeTotal?:boolean,deviceKindIndex?:number)=>RemoteResult;
 };

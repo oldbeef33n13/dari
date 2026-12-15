@@ -1,13 +1,7 @@
+import { createInteractionRuntime, type LinkController, type Route } from "./reactive-runtime.js";
+import { pairTrends, type TrendControl } from "./trend-runtime.js";
+
 type LineView = { destroy(): void };
-type SelectionState = Readonly<{ chartId: string; index: number; targets: readonly string[]; label: string }> | null;
-type Picked = NonNullable<SelectionState>;
-type Listener = (selection: SelectionState | readonly Picked[]) => void;
-type LinkController = {
-  select(chartId: string, index: number): void;
-  clear(chartId?: string): void;
-  reveal(tableId: string): boolean;
-  subscribe(callback: Listener): () => void;
-};
 declare const __DARI_LINE_UI__: {
   capabilitiesVisible?: boolean;
   mount(element: HTMLElement, payload: unknown, onStatus: (status: "ready" | "error" | "unsupported") => void,
@@ -16,6 +10,7 @@ declare const __DARI_LINE_UI__: {
       view?: (actionId: string, parameters: object, signal: AbortSignal) => Promise<unknown>;
       followUp?: (prompt: string) => Promise<boolean>;
       link?: LinkController;
+      trend?: TrendControl;
     }): LineView;
 };
 
@@ -85,7 +80,10 @@ loader.load({
       capabilities?: string[];
       payload: { version: 1; deliveryId: string; table?: any; chart?: any };
       connect?: (element: HTMLElement, signal: AbortSignal) => LinkController;
-      filterSignal?: (filter: any) => AbortSignal | undefined;
+      filterSignal?: (filter: unknown) => AbortSignal | undefined;
+      revision?: () => { instance: string; sequence: number } | undefined;
+      fail?: () => void;
+      trend?: ReturnType<typeof pairTrends>;
     };
 
     // Replace only a unique, standalone generated block. Never consume a partial
@@ -201,8 +199,19 @@ loader.load({
       }
     }
 
-    function linkBlocks(blocks: Block[], scope: AbortSignal) {
-      const routes = new Map<string, { targets: string[]; labels: string[]; dimension: string }>();
+    function linkBlocks(blocks: Block[], scope: AbortSignal, plan: any) {
+      // A missing plan denotes a legacy attachment. A malformed new plan may
+      // never fall through to the legacy "apply to all tables" behavior.
+      for (const block of blocks) {
+        const line = block.payload.chart;
+        if (!line?.trend || block.trend || line.kind) continue;
+        const peer = blocks.find(item => item.id === line.trend.peer);
+        if (!peer?.payload.chart || peer.payload.chart.kind || peer.trend) continue;
+        block.trend = peer.trend = pairTrends(line, peer.payload.chart, scope);
+      }
+      const reactive = plan !== undefined;
+      if (reactive && (plan?.version !== 1 || !Array.isArray(plan.bindings) || plan.bindings.length > 256)) return;
+      const routes = new Map<string, Route>();
       const tables = new Set<string>();
       for (const { id, payload: { chart } } of blocks) {
         const labels = linkedLabels(chart);
@@ -217,101 +226,28 @@ loader.load({
         }).map(block => block.id).sort((a, b) => declared.indexOf(a) - declared.indexOf(b));
         if (!targets.length) continue;
         const dimension = /^dimension_[1-9]\d*$/.test(chart.link.dimension) ? chart.link.dimension : "legacy";
+        if (reactive) {
+          const bindings = plan.bindings.filter((b: any) => b?.source === id);
+          const explicit = chart.link.explicit;
+          if (dimension === "legacy" || targets.length !== declared.length || bindings.length !== targets.length ||
+              !bindings.every((b: any, i: number) => b.target === targets[i] && b.dimension === dimension &&
+                b.origin === (Array.isArray(explicit) && explicit.includes(b.target) ? "declared" : "inferred"))) continue;
+        }
         routes.set(id, { targets, labels, dimension });
         for (const target of targets) tables.add(target);
       }
       if (!routes.size) return;
 
-      // Per Answer, not per chart ID: different messages reuse the same IDs.
-      const mounted = new Map<string, { element: HTMLElement; callbacks: Set<Listener> }>();
-      let current: Picked[] = [];
-      const pending = new Map<string, AbortController>();
-      const forBlock = (id: string, items: Picked[]) => items.filter(item =>
-        item.chartId === id || item.targets.includes(id));
-      scope.addEventListener("abort", () => {
-        mounted.clear();
-        for (const item of pending.values()) item.abort();
-        pending.clear();
-      }, { once: true });
-      function notify(id: string, callback: Listener) {
-        const items = forBlock(id, current);
-        try { callback(items.length > 1 ? items : items[0] ?? null); }
-        catch { /* A broken renderer cannot silence its siblings. */ }
-      }
-      function publish(next: Picked[]) {
-        if (scope.aborted) return;
-        const previous = current;
-        current = next;
-        for (const [id, {callbacks}] of mounted) {
-          const before = forBlock(id, previous), after = forBlock(id, next);
-          if (before.length === after.length && before.every((v, i) => v === after[i])) continue;
-          pending.get(id)?.abort();
-          pending.set(id, new AbortController());
-          for (const callback of [...callbacks]) {
-            if (current !== next) return;
-            if (callbacks.has(callback)) notify(id, callback);
-          }
-        }
-      }
+      const runtime = createInteractionRuntime(routes, scope, reactive);
       for (const block of blocks) {
         const { id } = block;
-        const route = routes.get(id);
-        if (!route && !tables.has(id)) continue;
-        if (!route) block.filterSignal = filter => {
-          const refs = Array.isArray(filter) ? filter : [filter];
-          const active = forBlock(id, current);
-          return active.length && active.length === refs.length && active.every((item, i) =>
-            refs[i]?.chartId === item.chartId && refs[i].index === item.index && Object.keys(refs[i]).length === 2)
-            ? pending.get(id)?.signal : undefined;
-        };
-        block.connect = (element, signal) => {
-          const callbacks = new Set<Listener>();
-          mounted.set(id, { element, callbacks });
-          pending.set(id, new AbortController());
-          const active = () => !signal.aborted && !scope.aborted;
-          signal.addEventListener("abort", () => {
-            mounted.delete(id);
-            callbacks.clear();
-            pending.get(id)?.abort();
-            pending.delete(id);
-            publish(current.filter(item => item.chartId !== id && item.targets.some(target => mounted.has(target))));
-          }, { once: true });
-          return {
-            select(chartId, index) {
-              if (!active() || !route || id !== chartId || !Number.isSafeInteger(index) ||
-                  index < 0 || index >= route.labels.length) return;
-              const targets = route.targets.filter(target => mounted.has(target));
-              if (!targets.length) return;
-              const next = current.filter(item => {
-                const other = routes.get(item.chartId);
-                return other?.dimension !== route.dimension ||
-                  (route.dimension !== "legacy" && !item.targets.some(t => targets.includes(t)));
-              });
-              if (!current.some(item => item.chartId === id && item.index === index))
-                next.push(Object.freeze({ chartId, index, label: route.labels[index], targets: Object.freeze(targets) }));
-              publish(next);
-            },
-            clear(chartId) {
-              if (!active()) return;
-              const own = forBlock(id, current);
-              publish(current.filter(item => !own.includes(item) || (chartId && chartId !== item.chartId)));
-            },
-            reveal(tableId) {
-              if (!active() || !current.some(item => item.chartId === id && item.targets.includes(tableId))) return false;
-              const target = mounted.get(tableId)?.element;
-              if (!target?.isConnected) return false;
-              target.scrollIntoView({ block: "center", behavior: "smooth" });
-              return true;
-            },
-            subscribe(callback) {
-              if (active()) {
-                callbacks.add(callback);
-                notify(id, callback);
-              }
-              return () => { callbacks.delete(callback); };
-            },
-          };
-        };
+        if (!routes.has(id) && !tables.has(id)) continue;
+        if (tables.has(id)) {
+          block.filterSignal = filter => runtime.filterSignal(id, filter);
+          block.revision = () => runtime.revision(id);
+        }
+        block.connect = (element, signal) => runtime.connect(id, element, signal);
+        block.fail = () => runtime.fail(id);
       }
     }
 
@@ -346,6 +282,7 @@ loader.load({
           if (signal.aborted) return;
           show(false);
           dispose();
+          block.fail?.();
         }
         const remote = table ? !table.snapshot && typeof table.actionId === "string" : payload.chart.kind === undefined;
         const profiles = new Set<string>();
@@ -361,11 +298,19 @@ loader.load({
           while (profiles.size > 4096) profiles.delete(profiles.values().next().value!);
         }
         remember(table);
-        const action = sessionId && (remote || (table?.snapshot === true && profiles.size > 0)) ?
+        const breakdown = payload.chart?.kind === "figure" && payload.chart.figure?.type === "BarChart" &&
+          !payload.chart.link && payload.chart.breakdown;
+        if (Array.isArray(breakdown?.ids) && breakdown.ids.length <= 110 &&
+            breakdown.ids.length === breakdown.labels?.length && breakdown.ids.length === breakdown.counts?.length &&
+            breakdown.ids.every((id: unknown) => typeof id === "string" && id.length && id.length <= 256)) {
+          for (const id of breakdown.ids) profiles.add(id);
+        }
+        const action = sessionId && (remote || ((table?.snapshot === true || breakdown) && profiles.size > 0)) ?
           async (actionId: string, parameters: object, request: AbortSignal) => {
             const page = "action" in parameters && parameters.action === "page";
             const profile = "action" in parameters && parameters.action === "profile" && Object.keys(parameters).length === 1;
-            if (signal.aborted || request.aborted || !actionId || (table ? (profile ? !profiles.has(actionId) :
+            if (signal.aborted || request.aborted || !actionId || (breakdown && (!profile || !profiles.has(actionId))) ||
+                (table ? (profile ? !profiles.has(actionId) :
                 !remote || !page || table.actionId !== actionId) : page)) {
               throw Error("交互动作无效");
             }
@@ -380,25 +325,31 @@ loader.load({
               if (!page || table.search !== true || typeof search !== "string" || !search || search.length > 128 ||
                   search !== search.trim() || /[\p{Cc}\u2028\u2029]/u.test(search)) throw Error("无效的表格搜索");
             }
+            const trend = "action" in parameters && parameters.action === "trend";
+            if (trend && (!block.trend || payload.chart?.trend?.actionId !== actionId)) throw Error("无效的趋势查询");
             const signals = [signal, request];
             if ("filter" in parameters && parameters.filter !== undefined) {
               const filtered = page && block.filterSignal?.(parameters.filter);
               if (!filtered) throw Error("无效的图表筛选");
               signals.push(filtered);
             }
+            const revision = page && !("facet" in parameters) && !("exportOnly" in parameters) ?
+              block.revision?.() : undefined;
+            const combined = AbortSignal.any(signals);
             const url = new URL("api/dari/drill/" + encodeURIComponent(sessionId), window.location.href);
             const response = await fetch(url.href, {
               method: "POST", mode: "same-origin", credentials: "same-origin", redirect: "error",
-              signal: AbortSignal.any(signals),
+              signal: combined,
               headers: { "Content-Type": "application/json", "X-Dari-Action": "drill" },
-              body: JSON.stringify({ ...parameters, version: 1, sessionId, deliveryId, chartId, actionId }),
+              body: JSON.stringify({ ...parameters, ...(!trend && { revision }), version: 1, sessionId, deliveryId, chartId, actionId }),
             });
             if (!response.ok) throw Error("明细不可用，请重新查询");
             const data = await response.json();
-            if ((page || profile) && !signal.aborted && !request.aborted) remember(data);
+            combined.throwIfAborted();
+            if (page || profile) remember(data);
             return data;
           } : undefined;
-        const drill = !table && action ? (row: number, signal: AbortSignal, actionId: string) =>
+        const drill = !table && !breakdown && action ? (row: number, signal: AbortSignal, actionId: string) =>
           action(actionId, { row }, signal) : undefined;
         const followUp = !table && sessionId ? async (prompt: string) => {
           if (signal.aborted || !target.current || !prompt.trim()) return false;
@@ -416,7 +367,8 @@ loader.load({
             if (status !== "ready") return fallback();
             clearTimeout(timer);
             show(true);
-          }, drill, { view: action, followUp, link: block.connect?.(target.current, signal) });
+          }, drill, { view: action, followUp, link: block.connect?.(target.current, signal),
+            trend: action && block.trend?.(chartId, action, signal) });
           // An adapter may report failure synchronously, before it returns its handle.
           if (signal.aborted) view.destroy();
         } catch { fallback(); }
@@ -452,8 +404,9 @@ loader.load({
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         readAttachment(href, signal).then(content => {
           if (signal.aborted) return;
-          const blocks = matchBlocks(answer, JSON.parse(content), deliveryId);
-          if (sessionId) linkBlocks(blocks, signal);
+          const payload = JSON.parse(content);
+          const blocks = matchBlocks(answer, payload, deliveryId);
+          if (sessionId) linkBlocks(blocks, signal, payload.reactive);
           setBlocks(blocks);
         }).catch(() => { /* The full Markdown remains available. */ }).finally(() => clearTimeout(timer));
         return () => { clearTimeout(timer); controller.abort(); };

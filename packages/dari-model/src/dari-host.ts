@@ -309,7 +309,11 @@ const host={
   formatChart(option,wide.fields,parsed.spec,precision(raw.precision),rule);
   const showTime=formatTimeChart(option,wide.fields,parsed.spec,wide.rows,timeFormat?{[chart.x]:timeFormat}:{});
   // A pivot can expand beyond the line input budget. Preserve its full matrix in the figure adapter.
-  const lineChart=name==='LineChart'&&!Array.isArray(raw.series)&&renderRows.length<=presentationLimit(name)
+  // A single wide metric already has the final label, unit and scaled value.
+  // Only offer source-row actions when it maps 1:1 in the original order.
+  const direct=!Array.isArray(raw.series)||raw.series.length===1&&renderRows.length===rows.length&&
+   wide.rows.every((row,i)=>(row as Record<symbol,unknown>)[CHART_ROW_ID]===i);
+  const lineChart=name==='LineChart'&&direct&&renderRows.length<=presentationLimit(name)
    ?projectLineChart(parsed.spec,renderRows,wide.rows,displayLabels,showTime):undefined;
   let interactiveFigure:ReturnType<typeof projectFigure>;
   if(!lineChart){

@@ -105,7 +105,7 @@ export type AnswerChart={id:string} & ((LineChartData & {kind?:'line'}) |
 export type CategorySource={
  name?:string;view?:string;interactions?:Program['interactions'];
  chartId:string;binding:import('./compiler.ts').Binding;parameters:unknown[];
- column:string;rows:SqlRow[];categories:NonNullable<FigureOutput['categoryRows']>;
+ column:string;valueColumn?:string;rows:SqlRow[];categories:NonNullable<FigureOutput['categoryRows']>;
 };
 /** Available only to the trusted host. Never include raw rows or bindings in a chart attachment. */
 export type LineSource={
@@ -604,8 +604,9 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{ta
      interactionCharts.push(line);
      // A declaration scopes drill permissions, never the visibility of neighbouring charts.
      const data=ref('data');
+     const spec=n.lineSourceSpec??n.checkedSpec;
      const declarations=p.interactions.filter(i=>i.valid&&(i.kind==='drill_down'||i.kind==='drill_path'));
-     const eligible=!declarations.length||declarations.some(i=>i.source===data&&i.field===n.checkedSpec.value&&(!i.view||i.view===n.checkedView));
+     const eligible=!declarations.length||declarations.some(i=>i.source===data&&i.field===spec.value&&(!i.view||i.view===n.checkedView));
      if(eligible&&!interactionChart)interactionChart=line;
      const first=interactionChart===line;
      if(execution.onLineBlock||first&&execution.onLine){
@@ -613,7 +614,7 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{ta
       const acquisition=acquisitions.find(item=>item.binding===data);
       if(binding?.intent&&rows&&acquisition&&rows.length===figure.lineChart.rows.length){
        try{
-        const source={name:data,view:n.checkedView,sourceAt:n.at,binding,interactions:p.interactions,rows,parameters:acquisition.parameters,spec:n.checkedSpec,chart:line};
+        const source={name:data,view:n.checkedView,sourceAt:n.at,binding,interactions:p.interactions,rows,parameters:acquisition.parameters,spec,chart:line};
         execution.onLineBlock?.(source,name);
         if(first)execution.onLine?.(source);
        }catch{/* Unavailable actions do not invalidate a visible figure. */}
@@ -626,7 +627,9 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{ta
       const acquisition=acquisitions.find(item=>item.binding===data);
       const column=n.name==='BarChart'?n.checkedSpec.category:n.checkedSpec.x;
       if(binding?.intent&&rows&&acquisition&&typeof column==='string')
-       execution.onCategory({chartId:name,name:data,view:n.checkedView,interactions:p.interactions,binding,parameters:acquisition.parameters,column,rows,categories:figure.categoryRows});
+       execution.onCategory({chartId:name,name:data,view:n.checkedView,interactions:p.interactions,binding,
+        parameters:acquisition.parameters,column,rows,categories:figure.categoryRows,
+        ...(n.name==='BarChart'&&typeof n.checkedSpec.value==='string'?{valueColumn:n.checkedSpec.value}:{})});
      }
     }
    }
