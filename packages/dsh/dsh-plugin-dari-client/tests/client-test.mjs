@@ -34,6 +34,7 @@ function client({ message = source, text = answer, json = JSON.stringify(payload
       return [hooks[i], next => { hooks[i] = typeof next === 'function' ? next(hooks[i]) : next; }];
     },
     useRef(value) { return hooks[cursor++] ??= { current: value }; },
+    useLayoutEffect(fn) { this.useEffect(fn); },
     useEffect(fn) {
       const i = cursor++;
       if (!(i in hooks)) { hooks[i] = fn; effects.push(fn); }
@@ -992,4 +993,34 @@ test('paired trends commit together, ignore late replies, cancel and restore aft
   events[5].finish();
   await tick();
   assert.equal(second.chart.range.from, '2026-12-12');
+});
+
+test('verified history only consumes matching frames, including replacements in the same turn', async () => {
+  const chat = chatTurn('');
+  const table = { ref: 'ref', shown: 1, total: 1, columns: ['id','n','d','u','m','r'],
+    table: [[0,1,2,0,1,.5]], summaryRows: [0] };
+  const verified = { version: 1, sessionId: 'session-1', deliveryId: 'run', frame: { kind: 'table', table, labels: {} } };
+  const message = { kind: 'push-to-user', label: 'dari', verified };
+  const update = (frame, overrides) => chat.nodes.set('reply', {
+    data: { source: { verified: { ...verified, ...overrides, frame } } },
+  });
+  const final = { kind: 'final', ref: 'ref' };
+  update(final, { sessionId: 'other' });
+  const c = client({ message, chat });
+  const status = () => c.root.children.find(n => n?.props?.role === 'status').children[0];
+  assert.equal(status(), '本轮未完成核验');
+  update(final, { deliveryId: 'other' });
+  await c.flush();
+  assert.equal(status(), '本轮未完成核验');
+  update({ ...final, ref: 'other' });
+  await c.flush();
+  assert.equal(status(), '本轮未完成核验');
+  update(final);
+  await c.flush();
+  assert.equal(status(), '核验完成');
+  update({ kind: 'failed' });
+  await c.flush();
+  assert.equal(status(), '本轮未完成核验');
+  assert.equal(c.requests.length, 0);
+  c.dispose();
 });

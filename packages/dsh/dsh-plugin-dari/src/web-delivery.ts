@@ -16,9 +16,11 @@ export type WebOptions={parallelApproval?:boolean;completion?:'verified'|'model'
 type Sample={outcome:'question'|'final'|'fallback'|'failed'|'aborted';elapsedMs:number;
   stages:Record<string,number>;calls:number;tokens:number};
 function latest(session:SessionLike){
-  const events=session.snapshotEvents();
-  for(let i=events.length-1;i>=0;i--){
-    const {type,data}=events[i];
+  const events=session.eventAt&&Number.isSafeInteger(session.seq)?undefined:session.snapshotEvents();
+  for(let i=(events?.length??session.seq!)-1;i>=0;i--){
+    const event=events?events[i]:session.eventAt!(i);
+    if(!event)return;
+    const {type,data}=event;
     if(type==='turn/start')break;
     if(type==='user/message'&&data?.source?.kind==='user'&&data.source.rpcId)
       return data.content?.filter(b=>b.type==='text').map(b=>b.text).join('').trim();
