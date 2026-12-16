@@ -1,3 +1,4 @@
+export {installWebDelivery} from "./web-delivery.ts";
 import {installReleasedHost} from './released-host.ts';
 // Workspace-scoped ontology: domain summary, fixed knowledge cards and DARI analysis.
 // Vocabulary assistance and standalone help manuals complement model facts.

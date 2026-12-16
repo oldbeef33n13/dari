@@ -38,7 +38,7 @@ export interface PluginConfig extends DataSeerDeclaration {
   intentRelease?:{store:string;domain:string};
   /** Deployment-only. Enables the isolated definition tool profile. */
   definitionAccess?:readonly {sessionId:string;domain:string;store:string;snapshot:string;
-    tenant:string;permissions:string[];bindings:Record<string,string|number>;preview?:number}[];
+    tenant:string;permissions:string[];bindings:Record<string,string|number>;preview?:number;webDelivery?:{scope?:{field:string;prefix:string;suffix:string};labels?:Record<string,string>}}[];
   /** `dialect` 缺省由 `postgresEnv` 推导；`uqlExecutor` 是导出 openUqlExecutor 的模块路径，供 uql 方言执行 */
   dari?: { service?:string; integration?:string; postgresEnv?:string; maxConcurrentExecutions?:number; dialect?:RemoteDialect; uqlExecutor?:string; locale?:'zh-CN'|'en-US' };
   /** 仅部署方配置的客户全名到别名的映射，不接受工作区文件覆盖。 */

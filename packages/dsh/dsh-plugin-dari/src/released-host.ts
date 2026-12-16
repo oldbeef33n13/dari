@@ -1,3 +1,4 @@
+import {installWebDelivery} from "./web-delivery.ts";
 import {readFileSync,statSync} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import {readRelease,releaseHead,type PluginContext,type PluginConfig} from '@local/dari-model';
@@ -22,6 +23,7 @@ export function installReleasedHost(ctx:PluginContext,access:readonly Access[]){
   const current=new WeakMap<object,{grant:Access;revision:string}>();
   const loading=new WeakMap<object,Promise<void>>();
   const host=installDefinitionHost(ctx,refresh);
+  if(access.some(a=>a.webDelivery))installWebDelivery(ctx,host,id=>grants.get(id)?.webDelivery);
   return {begin:host.begin};
   async function refresh(session:{id?:string}){
     const grant=session.id&&grants.get(session.id);

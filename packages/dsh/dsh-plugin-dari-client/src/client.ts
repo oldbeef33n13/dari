@@ -478,6 +478,105 @@ loader.load({
         React.createElement(MarkdownText, { text })) : original;
     }
 
+    function VerifiedCard({node,useChat,sessionId}:any){
+      const h=React.createElement;
+      const packet=node.data.source.verified;
+      const {frame,deliveryId}=packet;
+      const {table,labels,scope,prompt}=frame;
+      const [selected,select]=React.useState(null);
+      const [focus,setFocus]=React.useState(null);
+      const [notice,setNotice]=React.useState('');
+      const root=React.useRef(null);
+      const lookup=(snapshot:any,kind:string)=>{
+        const turn=node.location?.turn?.turn;
+        const keys=snapshot.locations?.getTurn?.(turn)??[];
+        for(const key of keys){
+          const other=snapshot.nodes.get(key)?.data?.source?.verified;
+          if(other?.sessionId===sessionId&&other.deliveryId===deliveryId&&other.frame?.kind===kind&&
+            (kind==='failed'||other.frame.ref===table.ref))return other.frame;
+        }
+        return null;
+      };
+      const detail=useChat((s:any)=>lookup(s,'detail'))?.detail;
+      const final=useChat((s:any)=>lookup(s,'final'));
+      const failed=useChat((s:any)=>lookup(s,'failed'));
+      const closed=useChat((s:any)=>s.timeline?.turns?.get?.(node.location?.turn?.turn)?.status==='closed');
+      const keys=table.columns.slice(1,-5);
+      const title=(k:string)=>Object.hasOwn(labels,k)&&typeof labels[k]==='string'?labels[k]:k;
+      const format=(v:any)=>v==null?'未知':typeof v==='object'?JSON.stringify(v):String(v);
+      const button=(text:string,click:()=>void)=>h('button',{type:'button',key:text,onClick:click,
+        style:{padding:'4px 9px',borderRadius:6,border:'1px solid #879ab677',cursor:'pointer',margin:'2px 4px 2px 0',fontSize:13}},text);
+      const jump=(row:number)=>{
+        select(null);setFocus(row);
+        requestAnimationFrame(()=>{
+          const el=root.current?.querySelector('[data-point="'+row+'"]');
+          el?.scrollIntoView({block:'center'});el?.focus({preventScroll:true});
+        });
+      };
+      function draft(row:any[]){
+        const input=hostContext?.conversation?.input;
+        const binding=hostContext?.sessions?.binding(sessionId);
+        const index=keys.indexOf(scope.field)+1;
+        const normalized=prompt.replace(/\s/g,'');
+        const parts=normalized.split(scope.prefix);
+        const end=parts[1]?.indexOf(scope.suffix)??-1;
+        const value=String(row[index]);
+        if(!binding||!input||!index||parts.length!==2||end<=0||!value||value.includes(scope.suffix)||
+          !/^[\p{L}\p{N}_.:-]{1,90}$/u.test(value))return setNotice('请手动填写追问');
+        const next=parts[0]+scope.prefix+value+parts[1].slice(end);
+        const result=input.requestDraftInitialization(binding,{prompt:next,whenDraftExists:'append'});
+        if(result==='applied'){
+          input.for(binding.ctx)?.focus();
+          setNotice('已带入输入框，请核对后发送');
+        }else setNotice('未修改草稿，请手动填写追问');
+      }
+      function summary(){
+        if(table.truncated||!table.summaryRows.length)return final.summary;
+        const lines=table.summaryRows.map((id:number)=>{
+          const row=table.table[id], [n,d,u,miss,r]=row.slice(-5);
+          return h('div',{key:id,style:{marginTop:5}},
+            button('定位 '+row.slice(1,-5).join(' / '),()=>jump(id)),
+            h('strong',null,d===0?'分母为零，占比未知':n+'/'+d+' · '+(100*r).toFixed(2)+'%'),
+            ' 　未命中 '+miss+'　未知 '+u);
+        });
+        return h('div',null,h('strong',null,'核验摘要'),'　未知计入分母，不计入分子。各行独立计算。',
+          table.summaryRows.length===10?'最多列出 10 行。':'',...lines);
+      }
+      const cell={padding:'6px 8px',whiteSpace:'nowrap',borderBottom:'1px solid #879ab635',textAlign:'left'};
+      function grid(columns:string[],rows:any[][],points:boolean){
+        return h('div',{style:{overflow:'auto',maxHeight:345,margin:'10px 0'}},h('table',{style:{width:'100%',fontSize:13}},
+          h('thead',null,h('tr',null,...columns.map((k,i)=>h('th',{key:i,style:{...cell,position:'sticky',top:0,background:'var(--dsw-alias-bg-base, Canvas)'}},title(k))),points&&h('th',{style:cell},'操作'))),
+          h('tbody',null,...rows.map((row,i)=>h('tr',{key:i,'data-point':points?row[0]:undefined,tabIndex:-1,
+            style:{scrollMarginTop:50,background:points&&row[0]===focus?'#5299e32b':undefined}},
+            ...row.map((v,j)=>h('td',{key:j,style:cell},points&&j===columns.length-1&&v!==null?(100*v).toFixed(2)+'%':format(v))),
+            points&&h('td',{style:cell},
+              detail?.row===row[0]&&button('查看明细',()=>{select(row[0]);setFocus(row[0])}),
+              scope&&!table.truncated&&table.summaryRows.includes(row[0])&&button('带入追问',()=>draft(row))))))));
+      }
+      const open=detail&&selected===detail.row;
+      const fields:string[]=open?Array.from(new Set<string>(detail.members.flatMap((m:any)=>Object.keys(m)))):[];
+      return h('section',{ref:root,'data-dari-delivery':deliveryId,style:{padding:'14px',borderRadius:12,
+        maxWidth:'100%',border:'1px solid #879ab655',margin:'10px 0',lineHeight:1.65}},
+        h('strong',null,open?'参与明细 · '+table.table[selected].slice(1,-5).join(' / '):
+          '查询结果 · '+table.shown+' / '+table.total+' 行'),
+        open&&button('返回统计',()=>jump(selected)),
+        open?grid(fields,detail.members.map((m:any)=>fields.map(k=>m[k])),false):grid(table.columns,table.table,true),
+        h('div',{role:'status',style:{fontSize:13}},(failed||closed&&!final?'本轮未完成核验':final?final.fallback?'已采用核验摘要':'核验完成':'正在核验')+(notice?' · '+notice:'')),
+        final&&h('div',{'data-verified-summary':true,style:{marginTop:8,padding:10,background:'#5299e310',borderRadius:8}},
+          summary(),final.detailStatus==='unavailable'&&h('p',null,'未取得指定分组明细')));
+    }
+
+    function DeliveryMessage(props:any){
+      const source=props.node?.data?.source;
+      const packet=source?.verified;
+      if(!packet||packet.version!==1||source.kind!==SOURCE_KIND||source.label!=='dari')
+        return MarkdownMessageView(props);
+      if(!props.sessionId||packet.sessionId!==props.sessionId)return null;
+      if(packet.frame.kind==='question')return React.createElement('p',{'data-dari-question':true},packet.frame.question);
+      if(packet.frame.kind!=='table')return null;
+      return React.createElement(VerifiedCard,{...props,key:packet.deliveryId});
+    }
+
     function MarkdownMessageView(props: any): any {
       const data = props && props.node && props.node.data ? props.node.data : {};
       const inline = typeof data.text === "string" ? data.text : "";
@@ -588,7 +687,7 @@ loader.load({
       hostContext = ctx;
       ctx.uiConversation.events.register({ ...definition, match: { "user/message": definition.match } });
       ctx.slots.inject("conversation.chat.node", () =>
-        ctx.slots.register({ name: "conversation.chat.node", key: NODE_KIND }, MarkdownMessageView));
+        ctx.slots.register({ name: "conversation.chat.node", key: NODE_KIND }, DeliveryMessage));
     }
 
     return { apply, inject: ["uiConversation", "slots", "sessions", "conversation"] };
