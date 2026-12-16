@@ -11,7 +11,7 @@ export function compileStatus(n:RequestContract,x?:RequestExtension){
   const contract=compileRequest(n,x);
   const same=isDeepStrictEqual;
   if(n.id!==defaults.id||!same(n.output,defaults.output)||!same(n.allOf,defaults.allOf)||!same(n.roles,defaults.roles)||
-    !same(n.skip,defaults.skip)||!n.slots.scope?.required||
+    !same(n.coverage,defaults.coverage)||!same(n.skip,defaults.skip)||!n.slots.scope?.required||
     Object.keys(n.slots).length!==2||!same(n.slots.scope.choices,defaults.slots.scope.choices)||
     !same(n.slots.policy?.choices,defaults.slots.policy.choices)||
     Object.entries(defaults.terms).some(([k,terms])=>terms.some(t=>!n.terms[k]?.includes(t)))||
@@ -19,15 +19,16 @@ export function compileStatus(n:RequestContract,x?:RequestExtension){
     throw Error('INCOMPATIBLE_REQUEST_CONTRACT');
   return contract;
 }
+const tenantPrefix=/^(?:请|麻烦)?(?:帮我|帮忙)?(?:查询|查一下|查|统计|看一下|看看|给我|给|帮)?([\p{Script=Han}A-Za-z0-9]+?有限公司)/u;
 const builtin=compileStatus(defaults);
 export function statusRequest(session:SessionLike,domain:string,spec=builtin,revision?:string){
     if(domain!=='ic')return;
-    const match=interpretRequest(session,spec);
+    const match=interpretRequest(session,spec,q=>q.match(tenantPrefix)?.[0]);
     if(!match)return;
-    const {question}=match;
+    const {question,coverage}=match;
     const key=JSON.stringify([match.key,revision]);
     const contract={id:spec.id,version:spec.version,release:revision?.split('/')[0]??'builtin'};
-    if(question||!match.choices)return {key,contract,question};
+    if(question||!match.choices)return {key,coverage,contract,question};
     const {q,roles:drill,choices:{scope,policy:online}}=match;
     const [dataset,subject]=domains.get(scope)!;
     const expectedIntent={subject,...structuredClone(spec.output),
@@ -35,7 +36,7 @@ export function statusRequest(session:SessionLike,domain:string,spec=builtin,rev
     const expected:Facts={dataset:[dataset],grain:spec.output!.groupBy as string[],columns:['site','name','online','total','rate','alarm','alarm_rate'],
       eligible:[],alarm:alarmStates,...(online&&{online:legacyMatches(online)}),
       actions:drill.flatMap(d=>d==='numerator'?['online','alarm']:['rate','alarm_rate'])};
-    const tenant=q.match(/^(?:请|麻烦)?(?:帮我|帮忙)?(?:查询|查一下|查|统计|看一下|看看|给我|给|帮)?([\p{Script=Han}A-Za-z0-9]+?有限公司)/u)?.[1];
+    const tenant=q.match(tenantPrefix)?.[1];
     function verify(plan:{dataset?:string;matches?:string[];also?:string[];eligible?:string[]},grain:string[],columns:string[],actions:string[]){
       const issues=differences(expected,{dataset:plan.dataset?[plan.dataset]:[],grain,columns,eligible:plan.eligible!,
         alarm:plan.also??[],online:plan.matches??[],actions:actions.filter(a=>expected.actions.includes(a))});
@@ -46,5 +47,5 @@ export function statusRequest(session:SessionLike,domain:string,spec=builtin,rev
       if(!Array.isArray(rows)||rows.some(row=>!row||expected.columns.some(c=>!Object.hasOwn(row,c))))
         throw Error('INTENT_MISMATCH：交付数据缺少要求的列。');
     }
-    return {key,contract,expectedIntent,verify,tenant,verifyRows};
+    return {key,coverage,contract,expectedIntent,verify,tenant,verifyRows};
 }

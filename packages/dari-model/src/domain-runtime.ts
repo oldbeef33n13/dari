@@ -74,7 +74,7 @@ export function createDomainRegistry(){
         if(!match)continue;
         if(selected)throw Error('AMBIGUOUS_DOMAIN');
         const {goal,receipt}=provider.request;
-        selected={text:match.q,key:JSON.stringify([domain,receipt.digest,match.key]),question:match.question,
+        selected={coverage:match.coverage,text:match.q,key:JSON.stringify([domain,receipt.digest,match.key]),question:match.question,
           expectedPlan:{action:"plan",domain,goals:[goal]},contract:receipt};
       }
       return selected;
@@ -106,10 +106,10 @@ export function createDomainRegistry(){
       const requestKey=request?.key;
       if(request){
         const {expectedPlan,question,contract}=request;
-        if(question)return {status:'NeedsDecision',code:'INTENT_DECISION',question};
+        if(question)return {status:'NeedsDecision',code:'INTENT_DECISION',question,coverage:request.coverage};
         if(action==='discover'){
           shape();
-          return structuredClone({expectedPlan,contract,label:current(expectedPlan.domain).catalog[expectedPlan.goals[0]]});
+          return structuredClone({expectedPlan,contract,coverage:request.coverage,label:current(expectedPlan.domain).catalog[expectedPlan.goals[0]]});
         }
         if(action==='plan'&&!isDeepStrictEqual(args,expectedPlan)){
           pending=undefined;
@@ -221,7 +221,7 @@ export function createDomainRegistry(){
       const binding=request?provider.request:undefined;
       binding?.verify(compiled,provider);
       const {steps,evidence,drillable,operators=[],description,run}=compiled;
-      const receipt={domain:ticket.domain,version,...(binding&&{contract:binding.receipt}),definition:provider.definitions?.version,rules:provider.definitions?.rules,
+      const receipt={domain:ticket.domain,version,...(binding&&{contract:binding.receipt,intentDigest:fingerprint([requestKey,request?.coverage])}),definition:provider.definitions?.version,rules:provider.definitions?.rules,
         snapshot:fingerprint(provider.revision??active.get(ticket.domain)!.snapshot),decision:ticket.decision,
         goals:ticket.goals,description,policy:fingerprint(provider.definitions??{}),plan:fingerprint(evidence)};
       const proof=structuredClone({receipt,steps,evidence,drillable,operators,description,backend:provider.backend});

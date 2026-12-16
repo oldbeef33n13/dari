@@ -182,5 +182,81 @@
       "alarm"
     ],
     "denominator": "all"
+  },
+  "coverage": {
+    "follow": [
+      "改为",
+      "改成",
+      "换成",
+      "只统计",
+      "仅统计",
+      "排除",
+      "只包含",
+      "忽略",
+      "另外",
+      "还要",
+      "只看",
+      "按",
+      "不要",
+      "仅看"
+    ],
+    "syntax": [
+      "请",
+      "麻烦",
+      "帮我",
+      "查询",
+      "查一下",
+      "查",
+      "统计",
+      "看一下",
+      "看看",
+      "给我",
+      "给",
+      "帮",
+      "当前",
+      "各",
+      "的",
+      "和",
+      "同表",
+      "放在同一张表",
+      "放同一张表",
+      "按",
+      "比较",
+      "与",
+      "看",
+      "汇总",
+      "每个",
+      "及",
+      "显示",
+      "分组",
+      "各多少",
+      "以",
+      "为单位",
+      "我想看",
+      "列",
+      "列出",
+      "能",
+      "设备",
+      "都是本站"
+    ],
+    "links": {
+      "grain": "grain",
+      "first": "online",
+      "second": "alarm",
+      "all": "dataset",
+      "managed": "dataset",
+      "network": "dataset",
+      "server": "dataset",
+      "storage": "dataset",
+      "normal": "online",
+      "normal_alarm": "online",
+      "numerator": "actions",
+      "denominator": "actions"
+    },
+    "phrases": {
+      "second": [
+        "只看当前状态为告警的设备"
+      ]
+    }
   }
 }

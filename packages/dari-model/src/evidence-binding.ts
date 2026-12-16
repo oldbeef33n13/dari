@@ -33,6 +33,9 @@ export function bindPopulation(request:RequestContract,extension:RequestExtensio
       Array.isArray(m.joins)&&m.joins.length<=12&&m.joins.every(j=>typeof j==='string'&&j.length<=160))&&
     b.measures[0].port===b.base&&b.measures[1].port!==b.base,'INVALID_EVIDENCE_BINDING');
   const goal=goals[0],identity=[...b.group,b.subject];
+  const proofs=new Set(['goal:'+goal,'subject:'+b.subject,'members:'+b.members,'window:'+b.seconds,
+    ...b.group.map(k=>'group:'+k),...b.measures.map(m=>'measure:'+m.port)]);
+  requireEvidence(Object.values(spec.coverage.links).every(link=>proofs.has(link)),'INVALID_EVIDENCE_PROOF');
   const ratio={value:'share',numerator:'hits',denominator:'total',unknown:'unknown'};
   const receipt={id:spec.id,version:spec.version,digest:fingerprint([spec,b]),group:b.group,
     subject:b.subject,denominator:b.base,missing:'separate',unknownInDenominator:true,seconds:b.seconds,

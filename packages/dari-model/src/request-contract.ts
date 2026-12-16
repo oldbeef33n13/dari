@@ -1,3 +1,5 @@
+import {cover,vocabulary,type CoverageRules} from './request-coverage.ts';
+import {fingerprint} from './semantic-decision.ts';
 import {requests} from './intent-integrity.ts';
 import type {SessionLike} from './host.ts';
 
@@ -7,6 +9,7 @@ export type RequestContract={
   id:string;version:string;terms:Terms;allOf:string[];slots:Record<string,Slot>;
   skip:string[];block:string[];conflict:string;retry:string[];prefixes:string[];
   actions:string[];roles:string[];requiredRoles?:string[];
+  coverage:CoverageRules;
   output?:Record<string,string|string[]>;
 };
 export type RequestExtension={
@@ -35,7 +38,7 @@ function list(values:string[],allowed?:string[]){
 // A release can add vocabulary and require an existing choice. It cannot
 // replace the base trigger, remove a decision or supply executable patterns.
 export function compileRequest(base:RequestContract,x?:RequestExtension){
-  record(base,['id','version','terms','allOf','slots','skip','block','conflict','retry','prefixes','actions','roles','requiredRoles','output']);
+  record(base,['id','version','terms','allOf','slots','skip','block','conflict','retry','prefixes','actions','roles','requiredRoles','output','coverage']);
   const n=structuredClone(base);
   text(n.id);text(n.version);text(n.conflict);
   record(n.terms);record(n.slots);
@@ -76,7 +79,16 @@ export function compileRequest(base:RequestContract,x?:RequestExtension){
       for(const [key,q] of Object.entries(x.questions)){text(q);n.slots[key].question=q;}
     }
   }
-  const seen=new Set([...n.skip,...n.block,...n.retry,...n.actions,...n.prefixes]);
+  const c=n.coverage;
+  record(c,['syntax','follow','links','phrases','targets','replace','after']);
+  list(c.syntax);list(c.follow);record(c.links,ids);
+  for(const id of ids)text(c.links[id]);
+  for(const words of [c.phrases,c.targets,c.replace,c.after]){
+    if(words===undefined)continue;
+    record(words,words===c.replace?Object.keys(n.slots):ids);
+    for(const values of Object.values(words))list(values);
+  }
+  const seen=new Set([...c.syntax,...Object.values(c.phrases??{}).flat(),...n.skip,...n.block,...n.retry,...n.actions,...n.prefixes]);
   for(const terms of Object.values(n.terms))for(const word of terms){
     check(!seen.has(word));seen.add(word);
   }
@@ -88,40 +100,75 @@ export function compileRequest(base:RequestContract,x?:RequestExtension){
       for(const term of n.terms[id])check(!other.some(t=>term.includes(t)));
     }
   }
+  vocabulary(n);
   return n;
 }
 
-export function interpretRequest(session:SessionLike,spec:RequestContract){
+type Interpretation={key:string;coverage:ReturnType<typeof cover>}&(
+  |{question:string;q?:never;choices?:never;roles?:never}
+  |{q:string;choices:Record<string,string>;roles:string[];question?:never}
+);
+export function interpretRequest(session:SessionLike,spec:RequestContract,scope?:(q:string)=>string|undefined):Interpretation|undefined{
+  let addition:string|undefined;
   const turns:string[]=[],answers=new Map<string,string>();
   const slots=Object.entries(spec.slots);
   const contains=(q:string,words:string[])=>words.some(w=>q.includes(w));
   for(const {id,text} of requests(session)){
-    turns.push(id);
+    turns.push(id+fingerprint(text));
     const q=text.replace(/\s/g,'').replace(/[。！!]+$/,'');
     if(spec.retry.includes(q))continue;
     const hits=(key:string)=>contains(q,spec.terms[key]);
     if(!spec.allOf.every(hits)){
       const reply=slots.flatMap(([name,slot])=>slot.choices.filter(c=>spec.terms[c].some(w=>
         q===w||spec.prefixes.some(p=>q===p+w))).map(c=>({name,c})));
-      if(reply.length!==1)return;
+      if(reply.length!==1){
+        if(spec.coverage.follow.some(w=>q.startsWith(w))&&spec.allOf.filter(hits).length<2){
+          addition??=q;continue;
+        }
+        return;
+      }
       const {name,c}=reply[0];
       if(!answers.has(name))answers.set(name,c);
       continue;
     }
-    if(contains(q,spec.skip))return;
-    const key=turns.join(',');
-    if(contains(q,spec.block))return {key,question:spec.conflict};
+    const key=fingerprint(turns);
+    const coverage=cover(spec,text,answers,scope?.(q));
+    const ask=(part:string)=>({key,coverage,question:'无法确认“'+part.slice(0,36)+'”的含义或支持范围。请重新完整说明要保留的条件。'});
+    if(addition)return ask(addition);
+    for(const word of spec.skip){
+      const at=q.indexOf(word);
+      if(at>=0){
+        if(spec.allOf.every(id=>spec.terms[id].some(t=>q.slice(0,at).includes(t)))&&slots.every(([,s])=>!s.required||s.choices.some(hits)))return ask(word);
+        return;
+      }
+    }
+    if(contains(q,spec.block))return {key,coverage,question:spec.conflict};
     const choices:Record<string,string>={};
     for(const [name,slot] of slots){
       const reply=answers.get(name);
       const found=reply?[reply]:slot.choices.filter(hits);
-      if(found.length>1||(!found.length&&slot.required))return {key,question:slot.question};
+      if(found.length>1||(!found.length&&slot.required))return {key,coverage,question:slot.question};
       if(found.length)choices[name]=found[0];
+    }
+    if(coverage.gaps.length){
+      const {start,end}=coverage.gaps[0];
+      const boundary=/[，,。？、?！!；;]/;
+      const before=text.slice(0,start).split(boundary).at(-1)!.slice(-10);
+      const after=text.slice(end).split(boundary)[0].slice(0,14);
+      return ask(before+text.slice(start,end)+after);
+    }
+    // Compound terms may imply other terms only along the same proof.
+    // A word nested in a different measure cannot assert another output.
+    for(const item of [...spec.allOf,...Object.values(choices)]){
+      if(coverage.replies.some(r=>r.item===item))continue;
+      const seen=coverage.spans.some(s=>s.item===item||
+        (s.proof===spec.coverage.links[item]&&contains(text.slice(s.start,s.end).replace(/\s/g,''),spec.terms[item])));
+      if(!seen)return ask(spec.terms[item][0]);
     }
     const offsets=spec.actions.map(a=>q.indexOf(a)).filter(i=>i>=0);
     const target=q.slice(Math.min(...offsets));
     const roles=spec.roles.filter(r=>contains(target,spec.terms[r]));
     const explicit=!offsets.length?[]:roles.length?roles:spec.roles;
-    return {key,q,choices,roles:spec.roles.filter(r=>explicit.includes(r)||spec.requiredRoles?.includes(r))};
+    return {key,coverage,q,choices,roles:spec.roles.filter(r=>explicit.includes(r)||spec.requiredRoles?.includes(r))};
   }
 }
