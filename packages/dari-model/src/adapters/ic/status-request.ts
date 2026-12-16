@@ -47,5 +47,5 @@ export function statusRequest(session:SessionLike,domain:string,spec=builtin,rev
       if(!Array.isArray(rows)||rows.some(row=>!row||expected.columns.some(c=>!Object.hasOwn(row,c))))
         throw Error('INTENT_MISMATCH：交付数据缺少要求的列。');
     }
-    return {key,coverage,contract,expectedIntent,verify,tenant,verifyRows};
+    return {key,coverage,contract,directory:"choices" as const,expectedIntent,verify,tenant,verifyRows};
 }

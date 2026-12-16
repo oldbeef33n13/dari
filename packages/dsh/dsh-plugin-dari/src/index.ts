@@ -122,7 +122,7 @@ if (parentPort && workerData?.dariModelWorker === true) {
   port.on('message', async ({id, request}) => {
     try {
       if (request.method === 'capability') {
-        port.postMessage({id, result: groupedCapability(integration, request.goal, request.onlinePolicy, request.businessPolicies)});
+        port.postMessage({id, result: groupedCapability(integration, request.goal, request.onlinePolicy, request.businessPolicies, request.directory)});
         return;
       }
       if (request.method === 'checkDrill') {

@@ -12,7 +12,9 @@ type Runtime={
   agents:{get(id:string):AgentLike|undefined};
   llm:{stream(options:object):AsyncIterable<Chunk>};
 };
-export type WebOptions={scope?:LatestScope;labels?:Record<string,string>};
+export type WebOptions={completion?:'verified'|'model';metrics?:boolean;scope?:LatestScope;labels?:Record<string,string>};
+type Sample={outcome:'question'|'final'|'fallback'|'failed'|'aborted';elapsedMs:number;
+  stages:Record<string,number>;calls:number;tokens:number};
 function latest(session:SessionLike){
   const events=session.snapshotEvents();
   for(let i=events.length-1;i>=0;i--){
@@ -26,7 +28,7 @@ function latest(session:SessionLike){
 // Only a deployment-granted session may handle a conversation
 // request. Auxiliary model calls and unmatched questions retain their pipeline.
 export function installWebDelivery(ctx:PluginContext,host:ReturnType<typeof installDomainTool>,
-  access:(id:string)=>WebOptions|undefined){
+  access:(id:string)=>WebOptions|undefined,observe?:(sample:Sample)=>void){
   const runtime=ctx as unknown as Runtime;
   runtime.on('llm/stream',async function*(request,next){
     const id=request.sessionId;
@@ -37,6 +39,10 @@ export function installWebDelivery(ctx:PluginContext,host:ReturnType<typeof inst
     const prompt=session&&latest(session);
     if(!agent||session?.id!==id||!prompt){yield* next();return}
     const {signal,provider,model,reasoningEffort}=request;
+    const start=performance.now();
+    const stages:Record<string,number>={};
+    let outcome:Sample['outcome']='failed',callCount=0;
+    const elapsed=(from:number)=>Math.round((performance.now()-from)*100)/100;
     const deliveryId=randomUUID();
     let completed=false,started=false;
     const send=(frame:object)=>{
@@ -53,15 +59,17 @@ export function installWebDelivery(ctx:PluginContext,host:ReturnType<typeof inst
         started=true;
       }else if(f.kind==='final'){
         send({kind:'final',ref:f.answer.ref,summary:f.answer.summary,fallback:f.fallback,detailStatus:f.detailStatus});
+        outcome=f.fallback?'fallback':'final';
         completed=true;
       }else{
         send(f);
-        if(f.kind==='question')completed=true;
+        if(f.kind==='question'){completed=true;outcome='question'}
       }
     };
     let turn;
     try{turn=await host.begin(session,publish,signal,config.scope)}
     catch(e){if(e instanceof Error&&e.message==='NO_CONTRACT'){yield* next();return}throw e}
+    stages.begin=elapsed(start);
     const usage:Record<string,number>={};
     let text='已完成核验。';
     try{
@@ -69,15 +77,28 @@ export function installWebDelivery(ctx:PluginContext,host:ReturnType<typeof inst
       for(let step=0;step<3;step++){
         const blocks:Block[]=[];
         const tools=turn.tools();
-        let failed=false;
-        for await(const chunk of runtime.llm.stream({provider,model,reasoningEffort,signal,
-          purpose:'dari-delivery',sessionId:id,system:turn.system,messages,tools})){
-          if(chunk.type==='block-end'&&chunk.block)blocks.push(chunk.block);
-          if(chunk.type==='usage')for(const [k,n] of Object.entries(chunk.usage??{}))
-            if(Number.isFinite(n))usage[k]=(usage[k]??0)+n;
-          if(chunk.type==='finish'&&['error','aborted'].includes(chunk.reason?.kind??''))failed=true;
+        const stage=tools.length?(step===0?'answer':'drill'):'final';
+        const detail=config.completion==='verified'?turn.pendingDetail():undefined;
+        if(detail){
+          // Use the one authorized target selected from the user's request.
+          // No model or wire field can supply a reference or a row here.
+          blocks.push({type:'tool-call',name:'dari_domain',id:randomUUID(),arguments:JSON.stringify(detail)});
+        }else{
+          const modelStart=performance.now();
+          callCount++;
+          let failed=false;
+          for await(const chunk of runtime.llm.stream({provider,model,reasoningEffort,signal,
+            purpose:'dari-delivery',sessionId:id,system:config.completion==='verified'
+              ?'调用 dari_domain，参数只有 {"action":"answer"}。宿主负责核验、展示、追问和已指定的明细审批。'
+              :turn.system,messages,tools})){
+            if(chunk.type==='block-end'&&chunk.block)blocks.push(chunk.block);
+            if(chunk.type==='usage')for(const [k,n] of Object.entries(chunk.usage??{}))
+              if(Number.isFinite(n))usage[k]=(usage[k]??0)+n;
+            if(chunk.type==='finish'&&['error','aborted'].includes(chunk.reason?.kind??''))failed=true;
+          }
+          stages[stage+'Model']=elapsed(modelStart);
+          if(failed)throw Error('MODEL_UNAVAILABLE');
         }
-        if(failed)throw Error('MODEL_UNAVAILABLE');
         const calls=blocks.filter(b=>b.type==='tool-call');
         if(!calls.length||!tools.length){
           await turn.finish(blocks.filter(b=>b.type==='text').map(b=>b.text).join(''));
@@ -87,12 +108,27 @@ export function installWebDelivery(ctx:PluginContext,host:ReturnType<typeof inst
         const call=calls[0];
         const args=JSON.parse(call.arguments??'');
         if(args.action!==tools[0].parameters.properties.action.enum[0])throw Error('WRONG_STAGE');
+        const toolStart=performance.now();
         const batch=await runtime.tools.execute({agent,signal,calls});
+        stages[stage+'Tool']=elapsed(toolStart);
         const response=batch.results[0]?.result;
         if(!response||response.isError)throw Error('TOOL_FAILED');
         const wire=JSON.parse(response.content[0].text);
         if(!['Displayed','DisplayedDetail','NeedsDecision'].includes(wire.status))throw Error('UNVERIFIED');
         if(wire.status==='NeedsDecision'){text='请先确认统计口径。';break}
+        // Only a completed tool sequence can close locally. finish still
+        // refreshes grants and verifies the receipt against the private answer.
+        if(config.completion==='verified'){
+          if(turn.pendingDetail()){
+            if(step!==0||wire.status!=='Displayed')throw Error('INVALID_CONTINUATION');
+            continue;
+          }
+          if(turn.tools().length)throw Error('INCOMPLETE');
+          const finishStart=performance.now();
+          await turn.finish(JSON.stringify(wire.final??null));
+          stages.verify=elapsed(finishStart);
+          break;
+        }
         messages.push({role:'assistant',source:{kind:'model',provider,model},content:blocks},
           {role:'tool',toolCallId:call.id,content:response.content});
       }
@@ -101,7 +137,17 @@ export function installWebDelivery(ctx:PluginContext,host:ReturnType<typeof inst
       signal?.throwIfAborted();
       text='未完成核验，请检查授权或重新提问。';
       if(started&&!completed)send({kind:'failed'});
-    }finally{turn.cancel()}
+    }finally{
+      turn.cancel();
+      if(config.metrics||observe){
+        const sample:Sample={outcome:signal?.aborted?'aborted':outcome,elapsedMs:elapsed(start),
+          stages,calls:callCount,tokens:usage.totalTokens??0};
+        try{
+          if(config.metrics)ctx.logger?.info?.('[dari] delivery '+JSON.stringify(sample));
+          if(observe)void Promise.resolve(observe(sample)).catch(()=>{});
+        }catch{/* Telemetry is independent of delivery. */}
+      }
+    }
     yield {type:'block-start',index:0,blockType:'text'};
     yield {type:'text-delta',index:0,text};
     yield {type:'block-end',index:0,block:{type:'text',text}};

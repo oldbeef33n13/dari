@@ -41,6 +41,11 @@ export function deliveries(lookup:(s:object)=>DomainSession|undefined,refresh?:(
       catch(e){cancel();throw e}
     }
     const turn={
+      pendingDetail(){
+        check();
+        if(!finishing&&!question&&answer&&target!==undefined&&!details.size)
+          return {action:'drill',ref:answer.ref,goal:answer.goal,row:target};
+      },
       tools(){
         check();
         if(finishing||question)return [];
@@ -123,7 +128,7 @@ export function deliveries(lookup:(s:object)=>DomainSession|undefined,refresh?:(
     if(scope&&![scope.field,scope.prefix,scope.suffix].every(v=>typeof v==='string'&&v.trim()))throw Error('INVALID_SCOPE');
     const turn=create(session,c,request.key,request.text??'',structuredClone(scope),emit,signal);
     turns.set(session,turn);
-    return {finish:turn.finish,cancel:turn.cancel,tools:turn.tools,system};
+    return {pendingDetail:turn.pendingDetail,finish:turn.finish,cancel:turn.cancel,tools:turn.tools,system};
   }
   return {begin,get:(session:Session)=>turns.get(session)};
 }

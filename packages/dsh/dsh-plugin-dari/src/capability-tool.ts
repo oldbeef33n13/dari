@@ -4,7 +4,7 @@ import {intentSchema,resolveIntent,groupedOptions, isRecord, OBJECT_OUTPUT, work
   type ToolExec} from '@local/dari-model';
 import {resolveTenant} from './tenant-resolution.ts';
 
-type Invoke = (exec: ToolExec, goal?: Record<string,string|number>,required?:string[],additions?:unknown[]) => Promise<any>;
+type Invoke = (exec: ToolExec, goal?: Record<string,string|number>,required?:string[],additions?:unknown[],directory?:"choices") => Promise<any>;
 const choices = {
   action: ['discover', 'derive', 'plan'],
   ...groupedOptions,
@@ -114,11 +114,11 @@ export function createCapabilityTool(knowledge:Knowledge, config:PluginConfig, i
           return repair('INVALID_INPUT','只有 derive 使用 design，只有提案规划可选择导出。');
         if(raw.action==='discover'){
           if(Object.keys(raw).some(k=>k!=='action'&&k!=='focus'))return repair('INVALID_INPUT','发现只传 action 和可选 focus，不传租户。');
-          const result=await invoke(exec);
+          const result=await invoke(exec,undefined,[],undefined,raw.focus===undefined?request?.directory:undefined);
           if(result.status!=='Proven')return repair('NO_TARGET','没有可用的站点汇总目标，请查知识图谱。');
           if(stamp!==snapshot())return stale();
           if(raw.focus!==undefined)return focusedCapabilities(raw.focus,result);
-          return {status:'Proven',choices:result.choices,observations:result.observations,related:result.related,inventory:result.inventory,businessPolicies:result.businessPolicies,policyDiagnostics:result.policyDiagnostics,
+          return {status:'Proven',directoryScope:result.directoryScope,choices:result.choices,observations:result.observations,related:result.related,inventory:result.inventory,businessPolicies:result.businessPolicies,policyDiagnostics:result.policyDiagnostics,
             derivation:'新评分先 derive，design 只给 subject 和 title 可获取候选。按 choices.target 补 factors、权重、方向、时间及分母。台账和具名项按目标原比例传 complement=false，按 1 减该比例传 complement=true，label 不改变计算方向。观测按原意传 operator，支持 <= 和 >=。禁止猜用户决策。',
             policyUsage:'具名策略按 businessPolicies 复制 subject、groupBy、result 和 policy={id,version}，只另传 drill 和必要的外层 days、zone。不可改写条件。score 用 contributors 查看构成。current_by_day 表示当前台账快照在各天复用，只有观测按对应日期统计。严禁说成历史台账。',...(result.onlinePolicy||result.policyError?{
               defaults:{population:'all'},onlinePolicy:result.onlinePolicy,policyError:result.policyError,
@@ -142,7 +142,7 @@ export function createCapabilityTool(knowledge:Knowledge, config:PluginConfig, i
         if(Object.hasOwn(raw,'intent')){
           if(Object.keys(raw).some(k=>!['action','intent','tenant_name','days','zone'].includes(k)))
             return repair('MIXED_INTENT','intent 不与旧式目标或策略混用，请把业务条件写入 intent。');
-          directory=await invoke(exec,undefined,[],proposal?.candidate.additions);
+          directory=await invoke(exec,undefined,[],proposal?.candidate.additions,proposal?undefined:request?.directory);
           if(stamp!==snapshot())return stale();
           if(directory.status!=='Proven')return repair('NO_TARGET','当前工作区没有可用能力。');
           const binding=resolveIntent(raw.intent,directory);

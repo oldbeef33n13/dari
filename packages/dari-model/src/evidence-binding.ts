@@ -1,6 +1,5 @@
 import {isDeepStrictEqual as same} from 'node:util';
-import {compileRequest,interpretRequest,type RequestContract,type RequestExtension} from './request-contract.ts';
-import type {SessionLike} from './host.ts';
+import {compileRequest,requestMatcher,type RequestContract,type RequestExtension} from './request-contract.ts';
 import type {DomainProvider,Rows} from './domain-runtime.ts';
 import {fingerprint} from './semantic-decision.ts';
 import {verifyRatio} from './result-facts.ts';
@@ -99,6 +98,6 @@ export function bindPopulation(request:RequestContract,extension:RequestExtensio
     }
     requireEvidence(hits===point.hits&&unknown===point.unknown,'INVALID_MEMBERS');
   }
-  return {goal,receipt,verify,verifyRows,verifyMembers,match:(session:SessionLike)=>interpretRequest(session,spec)};
+  return {goal,receipt,verify,verifyRows,verifyMembers,match:requestMatcher(spec)};
 }
 export type PopulationBinding=ReturnType<typeof bindPopulation>;

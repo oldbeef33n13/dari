@@ -208,7 +208,7 @@ export function compileGrouped(knowledge: Solver, backend: Backend, request: Goa
 // 只在模型 worker 内求解，执行 worker 仅接收原有 DARI 证明。
 // Keep the workspace and the current proposal separate while validating a design.
 const directories=new WeakMap<Backend,Map<string,ReturnType<typeof discoverGrouped>>>();
-export function groupedCapability(backend: Backend, goal?: Goal & RelatedGoal & {policyId?:string;policyVersion?:number}, rawPolicy?:unknown, rawRules?:unknown) {
+export function groupedCapability(backend: Backend, goal?: Goal & RelatedGoal & {policyId?:string;policyVersion?:number}, rawPolicy?:unknown, rawRules?:unknown, directoryScope?:"choices") {
   const solver: Solver = {
     implementationId: backend.checker.implementationId,
     request(_method, input) {
@@ -230,10 +230,13 @@ export function groupedCapability(backend: Backend, goal?: Goal & RelatedGoal & 
       return {status:'Blocked',code:'INCOMPATIBLE_POLICY',reason:'请求与工作区在线策略冲突。请重新发现并确认口径，不能改用其他分母。'};
     return compileGrouped(solver,backend,goal,policy).report;
   }
-  const key=JSON.stringify([policy,policyError,rawRules]);
+  // A bound request may need just one directory. Explicit exploration and
+  // configured policies still depend on the full publication.
+  const limited=!goal&&rawRules===undefined&&directoryScope==='choices';
+  const key=JSON.stringify([policy,policyError,rawRules,limited]);
   let cache=directories.get(backend);
   if(!cache)directories.set(backend,cache=new Map());
-  const directory=cache.get(key)??discoverGrouped(backend,solver,policy,policyError,rawRules);
+  const directory=cache.get(key)??discoverGrouped(backend,solver,policy,policyError,rawRules,limited);
   cache.delete(key);
   if(cache.size>=2)cache.delete(cache.keys().next().value!);
   cache.set(key,directory);
@@ -267,7 +270,7 @@ function compileLeaf(backend:Backend,solver:Solver,binding:LeafBinding,request:G
   return {...report,plan:{...report.plan,businessPolicy:policy}};
 }
 
-function discoverGrouped(backend:Backend,solver:Solver,policy?:OnlinePolicy,policyError?:string,rawRules?:unknown){
+function discoverGrouped(backend:Backend,solver:Solver,policy?:OnlinePolicy,policyError?:string,rawRules?:unknown,limited=false){
   const choices = [];
   for (const [population, [, label]] of domains) {
     const targets = [];
@@ -283,10 +286,10 @@ function discoverGrouped(backend:Backend,solver:Solver,policy?:OnlinePolicy,poli
       choices.push({ population,label,targets,...(canPair&&{pair:['online_rate','alarm_rate']}) });
     }
   }
-  const observations=discoverObservations(backend).filter(o=>!goals.has(o.goal));
+  const observations=limited?[]:discoverObservations(backend).filter(o=>!goals.has(o.goal));
   const {bindings,diagnostics}=policyCatalog(rawRules,{choices,observations},b=>
     compilePolicy(backend,solver,b,{goal:'business_policy',tenant:'probe',...(b.policy.groupBy.includes('day')&&{days:1,zone:'UTC'})}).status==='Proven');
-  return { bindings,businessPolicies:bindings.map(b=>b.policy),policyDiagnostics:diagnostics,status: choices.length||observations.length ? 'Proven' : 'Blocked', choices,observations,onlinePolicy:policy,policyError,related:discoverRelated(backend),inventory:discoverInventory(backend) };
+  return { bindings,businessPolicies:bindings.map(b=>b.policy),policyDiagnostics:diagnostics,status: choices.length||observations.length ? 'Proven' : 'Blocked', choices,observations,onlinePolicy:policy,policyError,...(limited?{directoryScope:"choices"}:{related:discoverRelated(backend),inventory:discoverInventory(backend)}) };
 }
 
 export function validatedGroupExecutor(backend: Backend) {

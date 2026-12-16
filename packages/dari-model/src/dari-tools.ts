@@ -156,7 +156,7 @@ export function createDariTools(options:{intentProvider?:IntentProvider;config:P
    return options.intentProvider?.(session,domain,requestContract,intentRevision);
   }
  }
- async function capability(exec:ToolExec,goal?:Record<string,string|number>,required:string[]=[],additions?:unknown[]){
+ async function capability(exec:ToolExec,goal?:Record<string,string|number>,required:string[]=[],additions?:unknown[],directory?:"choices"){
   const {entry}=environment(exec,false);
   const session=exec.agent!.session!;
   const stamp=snapshot(entry);
@@ -165,7 +165,7 @@ export function createDariTools(options:{intentProvider?:IntentProvider;config:P
   const rules=entry.settings.businessPolicies;
   if(additions&&rules!==undefined&&!Array.isArray(rules))return {status:'Blocked',code:'INVALID_CATALOG'};
   const businessPolicies=additions?[...(Array.isArray(rules)?rules:[]),...additions]:rules;
-  const result=await modelRequest(entry,{method:'capability',goal,onlinePolicy:entry.settings.onlinePolicy,businessPolicies},exec.signal);
+  const result=await modelRequest(entry,{method:'capability',goal,...(directory&&!goal&&!businessPolicies&&{directory}),onlinePolicy:entry.settings.onlinePolicy,businessPolicies},exec.signal);
   exec.signal?.throwIfAborted();
   if(snapshot(options.knowledge.ensureWorkspace(exec))!==stamp)throw Error('工作区已变化，请重新发现');
   if(!goal||result.status!=='Proven')return result;

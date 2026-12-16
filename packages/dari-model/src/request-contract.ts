@@ -109,11 +109,48 @@ type Interpretation={key:string;coverage:ReturnType<typeof cover>}&(
   |{q:string;choices:Record<string,string>;roles:string[];question?:never}
 );
 export function interpretRequest(session:SessionLike,spec:RequestContract,scope?:(q:string)=>string|undefined):Interpretation|undefined{
+  return interpretTurns(requests(session),spec,scope);
+}
+
+// One entry per session and private publication. Re-read trusted events even
+// on a hit. Multi-turn decisions depend on earlier messages and bypass reuse.
+export function requestMatcher(spec:RequestContract){
+  const last=new WeakMap<SessionLike,{id:string;text:string;value:Interpretation}>();
+  return (session:SessionLike)=>{
+    const source=requests(session);
+    const first=source.next();
+    if(first.done===true)return;
+    const {id,text}=first.value;
+    const hit=last.get(session);
+    if(hit&&hit.id===id&&hit.text===text)return hit.value;
+    last.delete(session);
+    let single=true;
+    function* messages(){
+      yield {id,text};
+      single=false;
+      yield* source;
+    }
+    const value=interpretTurns(messages(),spec);
+    if(value&&single){
+      // No mutable path into the next verification through inspection output.
+      for(const list of Object.values(value.coverage)){
+        for(const item of list)Object.freeze(item);
+        Object.freeze(list);
+      }
+      Object.freeze(value.coverage);
+      if(value.choices){Object.freeze(value.choices);Object.freeze(value.roles)}
+      last.set(session,{id,text,value:Object.freeze(value)});
+    }
+    return value;
+  };
+}
+
+function interpretTurns(messages:Iterable<{id:string;text:string}>,spec:RequestContract,scope?:(q:string)=>string|undefined):Interpretation|undefined{
   let addition:string|undefined;
   const turns:string[]=[],answers=new Map<string,string>();
   const slots=Object.entries(spec.slots);
   const contains=(q:string,words:string[])=>words.some(w=>q.includes(w));
-  for(const {id,text} of requests(session)){
+  for(const {id,text} of messages){
     turns.push(id+fingerprint(text));
     const q=text.replace(/\s/g,'').replace(/[。！!]+$/,'');
     if(spec.retry.includes(q))continue;
