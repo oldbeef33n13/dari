@@ -3,6 +3,8 @@ import {installReleasedHost} from './released-host.ts';
 // Vocabulary assistance and standalone help manuals complement model facts.
 
 export { createProjector } from '@local/dari-model';
+export { installReleasedHost };
+export type {DeliveryFrame,LatestScope} from './delivery.ts';
 export { installDomainTool } from './domain-tool.ts';
 export type { JsonValue, ProjectRule, Projector } from '@local/dari-model';
 export { buildOption, CHART_WIDTH, plotHeight } from '@local/dari-model';

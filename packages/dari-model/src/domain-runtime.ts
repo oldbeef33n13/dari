@@ -74,7 +74,7 @@ export function createDomainRegistry(){
         if(!match)continue;
         if(selected)throw Error('AMBIGUOUS_DOMAIN');
         const {goal,receipt}=provider.request;
-        selected={key:JSON.stringify([domain,receipt.digest,match.key]),question:match.question,
+        selected={text:match.q,key:JSON.stringify([domain,receipt.digest,match.key]),question:match.question,
           expectedPlan:{action:"plan",domain,goals:[goal]},contract:receipt};
       }
       return selected;
@@ -270,7 +270,11 @@ export function createDomainRegistry(){
         }finally{discard()}
       }};
     }
-    return {invoke,inspectRequest,prepareAnswer,close,confirm,review:resolver.review};
+    function checkDelivery(session:SessionLike,key:string,ref?:string){
+      requireThat(!closed&&inspectRequest(session)?.key===key,'STALE_INTENT');
+      if(ref!==undefined)requireThat(result?.ref===ref&&result.requestKey===key,'STALE_RESULT');
+    }
+    return {invoke,inspectRequest,prepareAnswer,checkDelivery,close,confirm,review:resolver.review};
   }
   return {register,connect};
 }

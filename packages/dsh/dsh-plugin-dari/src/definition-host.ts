@@ -9,7 +9,7 @@ export function installDefinitionHost(ctx:PluginContext,refresh?:(session:object
   const sessions=new Map<object,DomainSession>();
   const generations=new WeakMap<object,object>();
   let disposed=false;
-  installDomainTool(ctx,session=>sessions.get(session),refresh);
+  const delivery=installDomainTool(ctx,session=>sessions.get(session),refresh);
   async function detach(session:object){
     generations.delete(session);
     const previous=sessions.get(session);
@@ -39,5 +39,5 @@ export function installDefinitionHost(ctx:PluginContext,refresh?:(session:object
     disposed=true;
     await Promise.all([...sessions.keys()].map(detach));
   });
-  return {attach,detach};
+  return {attach,detach,begin:delivery.begin};
 }

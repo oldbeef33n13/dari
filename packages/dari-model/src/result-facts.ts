@@ -56,7 +56,7 @@ export function verifiedTable(rows:Rows,total:number,group:string[],ratio:Ratio)
       '，分母 '+d+' = 命中 '+n+' + 明确未命中 '+miss+' + 未知 '+u;
   });
   const scope=truncated?'只展示前 '+rows.length+' 行，不能判断全局末日。':latest?'最后有记录的日期 '+latest+'。':'';
-  return {total,shown:table.length,truncated,columns:['row',...group,ratio.numerator,ratio.denominator,ratio.unknown,'misses',ratio.value],
+  return {summaryRows:selected.slice(0,10).map(r=>Number(r[0])),total,shown:table.length,truncated,columns:['row',...group,ratio.numerator,ratio.denominator,ratio.unknown,'misses',ratio.value],
     table,summary:total===0?'没有符合条件的分组。':scope+'未知计入分母，不计入分子。各行独立计算。'+
       (selected.length>10?'只摘录其中前 10 行。':'')+lines.join('。')};
 }

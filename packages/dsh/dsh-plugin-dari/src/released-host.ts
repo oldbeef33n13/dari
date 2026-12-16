@@ -22,6 +22,7 @@ export function installReleasedHost(ctx:PluginContext,access:readonly Access[]){
   const current=new WeakMap<object,{grant:Access;revision:string}>();
   const loading=new WeakMap<object,Promise<void>>();
   const host=installDefinitionHost(ctx,refresh);
+  return {begin:host.begin};
   async function refresh(session:{id?:string}){
     const grant=session.id&&grants.get(session.id);
     if(!grant)throw Error('DOMAIN_UNAUTHORIZED');
