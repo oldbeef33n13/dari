@@ -20,6 +20,7 @@ export function installDomainTool(ctx:PluginContext,lookup:(session:object)=>Dom
     async execute(args:unknown,exec:ToolExec){
       exec.signal?.throwIfAborted();
       const session=exec.agent?.session;
+      const active=session&&delivery.get(session);
       if(session&&refresh)await refresh(session);
       exec.signal?.throwIfAborted();
       const connection=session&&lookup(session);
@@ -27,11 +28,37 @@ export function installDomainTool(ctx:PluginContext,lookup:(session:object)=>Dom
       args=structuredClone(args);
       const action=(args as {action?:string})?.action;
       const turn=delivery.get(session);
+      if(active!==turn)throw Error('STALE_DELIVERY');
+      const stages=turn?.timing?.stages;
+      const record=(key:string,start:number)=>{
+        if(stages)stages[key]=Math.round((performance.now()-start)*100)/100;
+      };
       if(turn&&!turn.allow((args??{}) as object))return {status:'Blocked',code:'DELIVERY_SCOPE'};
       async function approve(reason:string){
-        const permission=await ctx.get('approval')?.request({agent:exec.agent!,toolName:'dari_domain',callId:exec.callId,
-          reason,signal:exec.signal});
-        if(permission!=='allowed-once')throw Error('APPROVAL_REQUIRED');
+        const authorize=async(signal?:AbortSignal)=>{
+          const start=performance.now();
+          try{
+            const permission=await ctx.get('approval')?.request({agent:exec.agent!,toolName:'dari_domain',
+              callId:exec.callId,reason,signal});
+            if(permission!=='allowed-once')throw Error('APPROVAL_REQUIRED');
+          }finally{record(action==='drill'?'detailApproval':'tableApproval',start)}
+        };
+        const confirm=action==='answer'&&turn?.timing?.confirm;
+        if(confirm){
+          // Both gates belong to this checked plan. Cancel the sibling on
+          // failure and recheck release and session only after both pass.
+          const stop=new AbortController();
+          const signal=exec.signal?AbortSignal.any([stop.signal,exec.signal]):stop.signal;
+          const start=performance.now();
+          try{
+            signal.throwIfAborted();
+            const aborted=new Promise<never>((_,reject)=>{
+              signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+            });
+            await Promise.race([Promise.all([confirm(signal),authorize(signal)]),aborted]);
+            signal.throwIfAborted();
+          }finally{stop.abort();record('gates',turn?.timing?.modelStart??start)}
+        }else await authorize(exec.signal);
         exec.signal?.throwIfAborted();
         if(refresh)await refresh(session!);
         exec.signal?.throwIfAborted();
@@ -39,16 +66,21 @@ export function installDomainTool(ctx:PluginContext,lookup:(session:object)=>Dom
       }
       if(action==='answer'){
         if(Object.keys(args as object).length!==1)return {status:'Blocked',code:'INVALID_INPUT'};
+        if(turn?.timing?.dispatchStart!==undefined)record('dispatch',turn.timing.dispatchStart);
         let prepared;
+        const start=performance.now();
         try{prepared=connection.prepareAnswer(session)}
         catch(error){return failure(error)}
+        finally{record('prepare',start)}
         if(turn&&prepared.status==='NeedsDecision')return turn.clarify(prepared.question);
         if(prepared.status!=='Ready')return prepared;
         try{
           await approve('读取已检查的域统计结果并核验可见行摘要，不读取成员明细');
           try{
             if(turn!==delivery.get(session)||turn&&!turn.allow(args as object))throw Error('STALE_DELIVERY');
+            const read=performance.now();
             const answer=prepared.finish();
+            record('read',read);
             if(turn)return turn.show(answer);
             const {summaryRows,...legacy}=answer;
             return legacy;
@@ -68,7 +100,9 @@ export function installDomainTool(ctx:PluginContext,lookup:(session:object)=>Dom
       try{
         if(choice&&connection.inspectRequest(session))throw Error('STALE_INTENT');
         if(turn!==delivery.get(session)||turn&&!turn.allow(args as object))throw Error('STALE_DELIVERY');
+        const read=performance.now();
         const result=choice?connection.confirm(choice.ref,choice.goal,choice.scope):connection.invoke(args,session);
+        if(turn&&action==='drill')record('detailRead',read);
         if(turn&&action==='drill'&&'members' in result)return turn.detail((args as {row:number}).row,result.members);
         // Keep the full proof in the session. Send the checked binding once,
         // then identify the same proof on subsequent tool calls.

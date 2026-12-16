@@ -3,6 +3,12 @@ import type {DomainSession} from '@local/dari-model';
 type Session=Parameters<DomainSession['prepareAnswer']>[0];
 type Ready=Extract<ReturnType<DomainSession['prepareAnswer']>,{status:'Ready'}>;
 type Answer=ReturnType<Ready['finish']>;
+export type DeliveryTiming={
+  stages:Record<string,number>;
+  confirm?:(signal:AbortSignal)=>Promise<void>;
+  modelStart?:number;
+  dispatchStart?:number;
+};
 export type LatestScope={field:string;prefix:string;suffix:string};
 type Detail={row:number;members:unknown};
 export type DeliveryFrame=
@@ -41,6 +47,7 @@ export function deliveries(lookup:(s:object)=>DomainSession|undefined,refresh?:(
       catch(e){cancel();throw e}
     }
     const turn={
+      timing:undefined as DeliveryTiming|undefined,
       pendingDetail(){
         check();
         if(!finishing&&!question&&answer&&target!==undefined&&!details.size)
@@ -120,15 +127,16 @@ export function deliveries(lookup:(s:object)=>DomainSession|undefined,refresh?:(
     };
     return turn;
   }
-  async function begin(session:Session,emit:(f:DeliveryFrame)=>void,signal?:AbortSignal,scope?:LatestScope){
+  async function begin(session:Session,emit:(f:DeliveryFrame)=>void,signal?:AbortSignal,scope?:LatestScope,timing?:DeliveryTiming){
     if(refresh)await refresh(session);
     signal?.throwIfAborted();
     const c=lookup(session),request=c?.inspectRequest(session);
     if(!c||!request)throw Error('NO_CONTRACT');
     if(scope&&![scope.field,scope.prefix,scope.suffix].every(v=>typeof v==='string'&&v.trim()))throw Error('INVALID_SCOPE');
     const turn=create(session,c,request.key,request.text??'',structuredClone(scope),emit,signal);
+    turn.timing=timing;
     turns.set(session,turn);
-    return {pendingDetail:turn.pendingDetail,finish:turn.finish,cancel:turn.cancel,tools:turn.tools,system};
+    return {needsDecision:!!request.question,pendingDetail:turn.pendingDetail,finish:turn.finish,cancel:turn.cancel,tools:turn.tools,system};
   }
   return {begin,get:(session:Session)=>turns.get(session)};
 }
