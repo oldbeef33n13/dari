@@ -1,3 +1,4 @@
+import {projectedTime} from './projected-time.ts';
 import {intentInputs,scanSource} from '@local/dari-core';
 import {Temporal} from '@js-temporal/polyfill';
 import {
@@ -155,8 +156,13 @@ function recognize(binding:Binding,axes:Axes){
  if(!dataset.members[schema.id]||!dataset.members[schema.tenant])return;
  // Resolve group keys and measures separately. A displayed AVG may consume
  // either observations directly or one AVG for each device on the same day.
- const fromInput=(e?:Expr)=>lookup(leaf.fields,perDevice?
-  lookup(perDevice.keys,lookup(perDevice.fields,e)):e);
+ const lineage=new Map<Expr,Expr|undefined>();
+ const fromInput=(e?:Expr)=>{
+  const key=perDevice?lookup(perDevice.keys,lookup(perDevice.fields,e)):e;
+  if(!key)return;
+  if(!lineage.has(key))lineage.set(key,projectedTime(key,leaf.fields)??lookup(leaf.fields,key));
+  return lineage.get(key);
+ };
  const raw=(e:Expr)=>fromInput(lookup(root.keys,e));
  const aggregate=(e:Expr,name:string)=>{
   const input=argument(e,name);
@@ -209,7 +215,7 @@ function recognize(binding:Binding,axes:Axes){
   // A rack, interface, hour, or any hidden key would reweight the averages.
   let identity=false;
   for(const field of Object.values(perDevice.keys)){
-   const expr=lookup(leaf.fields,field);
+   const expr=lineage.get(field)??lookup(leaf.fields,field);
    if(!expr)return;
    if(groups.includes(expr))continue;
    const key=member(expr);
@@ -291,11 +297,11 @@ export function inspectDrill(binding:Binding,axes:Axes,rules:LineSource['interac
 export function windowFor(raw:unknown,zone:string){
  if(typeof raw!=='string')throw Error('Missing day key');
  const start=calendarBucket(raw,'Day',zone);
- if(!start||Date.parse(start)!==Date.parse(raw))throw Error('Invalid day key');
+ if(typeof start!=='string'||Date.parse(start)!==Date.parse(raw))throw Error('Invalid day key');
  // Match DARI's midnight disambiguation on both sides, including 23- and 25-hour days.
  const noon=Temporal.Instant.from(start).toZonedDateTimeISO(zone).add({days:1}).with({hour:12});
  const end=calendarBucket(noon.toInstant().toString({smallestUnit:'millisecond'}),'Day',zone);
- if(!end||Date.parse(end)<=Date.parse(start))throw Error('Invalid day interval');
+ if(typeof end!=='string'||Date.parse(end)<=Date.parse(start))throw Error('Invalid day interval');
  return {start,end};
 }
 

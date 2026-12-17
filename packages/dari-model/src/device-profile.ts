@@ -11,12 +11,11 @@ export type ProfileSelection={domain:keyof typeof domains;id:string;tenant:strin
 const kinds={
  NETWORK_DEVICE:['NetworkDevice::SOURCE','id','NetworkDeviceById','device_name','manufacturer','product_name','网络设备'],
  STORAGE_DEVICE:['StorageDevice::SOURCE','id','StorageById','name','manufacturer','product_model','存储设备'],
- FC_SWITCH:['FcSwitch::SOURCE','id','FcSwitchById','name','manufacturer','product_model','光纤交换机'],
  SERVER_DEVICE:['ServerDevice::SOURCE','id','ServerById','name','manufacturer','product_name','服务器'],
  PON_DEVICE:['PonDevice::SOURCE','id','PonElementById','pon_name','manufacturer','product_name','PON 网元']
 } as const;
 const domains={
- network:['NETWORK_DEVICE'],storage:['STORAGE_DEVICE','FC_SWITCH'],
+ network:['NETWORK_DEVICE'],storage:['STORAGE_DEVICE'],
  server:['SERVER_DEVICE'],pon:['PON_DEVICE']
 } as const;
 const ponClasses=new Map([['Onu','ONU'],['Olt','OLT'],['Spl','分光器']]);
@@ -26,7 +25,7 @@ function label(x:unknown){
 }
 export const resourceKinds=new Map([
  ['NetworkDevice','网络设备'],['Server','服务器'],['Storage','存储设备'],
- ['FcSwitch','FC 交换机'],['PonElement','PON 网元'],['Collaboration','协作设备']
+ ['PonElement','PON 网元'],['Collaboration','协作设备']
 ]);
 // Related IDs are consumed by the host while it mints session-bound actions.
 // They must not become visible fields in the original read-only profile.
@@ -51,7 +50,7 @@ export function inventoryProfile(backend:Integration,selection:InventorySelectio
     Object.keys(selection).some(k=>!['domain','id','site','tenantInfo','alarms'].includes(k))||
     [site,tenantInfo,alarms].some(value=>value!==undefined&&typeof value!=='boolean'))
   throw Error('Invalid device address');
- // A DeviceBase address was proved on the visible result page. Its common
+ // A AbstractDevice address was proved on the visible result page. Its common
  // identity type exists after the per-dataset cast, not on the source rows.
  // Apply the identity filter there, before limiting the checked result.
  const deviceId=deviceIdentity(id);
@@ -59,7 +58,7 @@ export function inventoryProfile(backend:Integration,selection:InventorySelectio
  const related=`${withSite?',site:s.site_name':''}${withTenant?',org:t.tenant_name':''}
        ${collect&&withSite?',sid:s.site_id,site_tenant:s.tenant_id':''}${collect?',tid:t.tenant_id':''}`;
  const source=`data lookup=query_remote! {
-   let d=from_union!(ic::DeviceBase,ic::DeviceBase::ALL);
+   let d=from_union!(ic::AbstractDevice,ic::AbstractDevice::ALL);
    ${withSite?'let s=from(ic::Site::SOURCE);':''}
    ${withTenant?'let t=from(ic::Tenant::SOURCE);':''}
    let rows=d
@@ -178,6 +177,7 @@ export function profileQuery(backend:Integration,selection:ProfileSelection,prep
   const [symbol,key,ctor,name,brand,product,kind]=kinds[dataset];
   const server=dataset==='SERVER_DEVICE';
   const extra=server?'ip:k.ip_address,location:k.location,bios:k.bios_version':
+   dataset==='STORAGE_DEVICE'?'role:k.device_type,location:k.location,os:k.ne_os_version':
    dataset==='PON_DEVICE'?'ip:k.ip_address,os:k.ne_os_version,role:k.pon_class':'location:k.location,os:k.ne_os_version';
   // SERVER_DEVICE publishes ServerById on its projection. Apply the typed
   // equality to that checked output before limiting duplicate detection.
@@ -205,7 +205,7 @@ export function profileQuery(backend:Integration,selection:ProfileSelection,prep
   const fields=p.bindings.get('lookup')!.result!.element.fields!;
   const status=r.status!=null?present(fields.status).codec?.encode(r.status):undefined;
   const role=r.role!=null?present(fields.role).codec?.encode(r.role):undefined;
-  const pairs=[['类型',kind],['设备编号',id],['状态',typeof status==='string'?statuses.get(status):undefined],
+  const pairs=[['类型',role==='FcSwitch'?'光纤交换机':kind],['设备编号',id],['状态',typeof status==='string'?statuses.get(status):undefined],
    ['设备分类',typeof role==='string'?ponClasses.get(role):undefined],['IP 地址',r.ip],
    ['所属租户',r.org],['厂商',r.brand],['型号',r.product],['位置',r.location],['版本',r.version],['BIOS 版本',r.bios]];
   if(label(r.version)!==label(r.os))pairs.push(['系统版本',r.os]);

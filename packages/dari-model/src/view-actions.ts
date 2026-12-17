@@ -1,3 +1,4 @@
+import {projectedTime} from './projected-time.ts';
 import {intentInputs} from '@local/dari-core';
 import {randomUUID} from 'node:crypto';
 import {Temporal} from '@js-temporal/polyfill';
@@ -35,7 +36,7 @@ function localDay(value:unknown,zone:string){
 
 // A range is adjustable only for an unambiguous pair of inclusive/exclusive
 // parameter comparisons on the precise timestamp used by the checked day bucket.
-export function dateParameters(binding:Binding){
+export function dateParameters(binding:Binding):{q:NonNullable<Binding['intent']>;bucket:Extract<QueryExprType,{kind:'calendar_bucket'|'utc_bucket'}>;start:number;end:number;limit:number}|undefined{
   const root=binding.intent;
   if(root?.source.kind!=='regroup'||!binding.result?.maxRows)return;
   // A device-weighted mean groups samples by device/day first. Only cross
@@ -48,6 +49,13 @@ export function dateParameters(binding:Binding){
   const projection=q.steps.find(s=>s.kind==='project');
   if(projection?.kind!=='project'||projection.value.kind!=='record')return;
   const buckets=Object.values(projection.value.fields).filter(e=>e.kind==='calendar_bucket'||e.kind==='utc_bucket');
+  const group=(input.source.kind==='regroup'?input:root).steps?.find(s=>s.kind==='group_by');
+  if(group?.kind==='group_by'&&group.value.kind==='record'){
+    for(const key of Object.values(group.value.fields)){
+      const time=projectedTime(key,projection.value.fields);
+      if(time)buckets.push(time);
+    }
+  }
   const bucket=buckets[0];
   if(buckets.length!==1||bucket.unit!=='Day'||bucket.conversion)return;
   if(bucket.kind==='calendar_bucket'&&bucket.timeZone.kind!=='parameter')return;

@@ -153,7 +153,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         const manual=manuals.get(canonicalManualId(id));
         return manual?[{...manual,id}]:[];
       });
-      const helpErrors=manualIds.filter(id=>!manuals.has(canonicalManualId(id))).map(id=>({id,error:'当前环境没有此分册，请使用 dari-work 列出的分册 ID。'}));
+      const helpErrors=manualIds.filter(id=>!manuals.has(canonicalManualId(id))).map(id=>({id,error:'请按 dari-work 目录选择完整的参考或 FAQ 条目 ID。'}));
       if(!modelIds.length)return {ok:true,data:{items:[],manuals:help,errors:helpErrors}};
       const {model,data}=await modelInfo(modelIds,exec);
       return {ok:true,model,data:{...data,manuals:help,errors:[...(data.errors??[]),...helpErrors]}};
@@ -216,8 +216,8 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
     },
     {
       name:'dari_kg_routes',
-      description:'Find the shortest cycle-free relationship paths between Datasets or published abstract unions (Type::ALL). Copy the exact public Dataset symbols shown by dari_kg_discover or dari_kg_info, for example {from:"ic::CurrentAlarm::SOURCE",to:"ic::StorageDevice::SOURCE"}. Optional via is an ordered array of public Dataset symbols. Results show the relation symbols, declared direction, cardinality and model guards. Read relevant measure constraints with dari_kg_info and validate the query with dari_check.',
-      parameters:{type:'object',properties:{from:{type:'string',description:'Public source Dataset or union symbol, e.g. ic::CurrentAlarm::SOURCE'},to:{type:'string',description:'Public target Dataset or union symbol, e.g. ic::StorageDevice::SOURCE'},via:{type:'array',items:{type:'string',description:'Public Dataset symbol'}}},required:['from','to'],additionalProperties:false},
+      description:'Find shortest relationship paths between Datasets or published abstract unions (Type::ALL). Equal endpoints request a nonempty path back to the same type. Copy the exact public Dataset symbols shown by dari_kg_discover or dari_kg_info, for example {from:"demo::Event::SOURCE",to:"demo::Asset::SOURCE"}. Optional via is an ordered array of public Dataset symbols. Results show the relation symbols, declared direction, cardinality and model guards. Read relevant measure constraints with dari_kg_info and validate the query with dari_check.',
+      parameters:{type:'object',properties:{from:{type:'string',description:'Public source Dataset or union symbol, e.g. demo::Event::SOURCE'},to:{type:'string',description:'Public target Dataset or union symbol, e.g. demo::Asset::SOURCE'},via:{type:'array',items:{type:'string',description:'Public Dataset symbol'}}},required:['from','to'],additionalProperties:false},
       output:{schema:OBJECT_OUTPUT,render:renderRoutes},
       async execute(raw,exec){
         exec.signal?.throwIfAborted();
@@ -236,7 +236,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       },
     },
     {
-      name: 'dari_kg_info', description: 'Read 1..64 exact model IDs from knowledge tools and technical manual IDs listed in the dari-work skill. Both kinds can be read in one call.',
+      name: 'dari_kg_info', description: 'Read 1..64 exact model IDs from knowledge tools and syntax::, ops::, figures:: or faq:: IDs listed in the dari-work skill. Both kinds can be read in one call.',
       parameters:{type:'object',properties:{ids:{type:'array',minItems:1,maxItems:64,items:{type:'string'}}},required:['ids'],additionalProperties:false},
       output: {schema:OBJECT_OUTPUT,render:renderInfo},
       async execute(raw,exec){return method('info',check(raw,['ids']),exec);},

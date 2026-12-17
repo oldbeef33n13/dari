@@ -68,6 +68,14 @@ function datasetRelationships(graph:SemanticGraph,dataset:string):Fact {
   const children=subsets.filter(child=>child.parent===dataset);
   const scopes=[...graph.abstractDatasetUnions?.values()??[]];
   const unions=scopes.filter(union=>union.datasets.includes(dataset)).map(union=>union.id);
+  const abstractDatasets=new Set<string>();
+  const traits=new Set<string>();
+  for(const scope of scopes){
+    const member=scope.members?.find(item=>item.dataset===dataset);
+    if(!member||!scope.rowType)continue;
+    abstractDatasets.add(scope.rowType);
+    for(const [symbol] of member.traits??[])traits.add(symbol);
+  }
   const incoming=scopes.flatMap(scope=>(scope.relations??[])
     .filter(edge=>edge.peer===dataset && (scope.all || !scopes.some(other=>
       other.all && other.relations?.some(r=>r.symbol===edge.symbol && r.peer===dataset))))
@@ -77,6 +85,8 @@ function datasetRelationships(graph:SemanticGraph,dataset:string):Fact {
   return {
     ...(paths?.length?{relationPaths:paths}:{}),
     ...(incoming.length?{incomingUnionRelations:incoming}:{}),
+    ...(abstractDatasets.size?{abstractDatasets:[...abstractDatasets]}:{}),
+    ...(traits.size?{implements:[...traits]}:{}),
     ...(unions.length?{abstractDatasetUnions:unions}:{}),
     ...(subset?{virtualSubDataset:{parent:address(subset.parent),predicate:subset.predicate}}:{}),
     ...(children.length?{virtualSubDatasets:children.map(child=>({
@@ -105,6 +115,7 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
   for(const id of [...new Set<string>(args.ids)]){
     const union=graph.abstractDatasetUnions?.get(id)??[...graph.abstractDatasetUnions?.values()??[]].find(item=>item.all===id);
     if(union){
+      const members=union.members?.filter(member=>union.datasets.includes(member.dataset));
       const otherScopes=[...graph.abstractDatasetUnions?.values()??[]]
         .filter(scope=>scope.rowType&&scope.rowType===union.rowType&&scope.id!==union.id)
         .map(scope=>({id:scope.all??scope.id,description:scope.description??scope.names.join('、')}));
@@ -117,16 +128,16 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
         ...(union.subjectAttributes?.length?{subjectAttributes:union.subjectAttributes}:{}),
         ...(union.subjectKeys?.length?{subjectKeys:union.subjectKeys}:{}),
         ...(union.identityKeys?.length?{identityKeys:union.identityKeys}:{}),
-        traits:unionTraits(union).map(t=>({...t,datasets:t.datasets.map(dataset=>'datasets/'+encodePart(dataset))})),
+        traits:unionTraits({...union,members}).map(t=>({...t,datasets:t.datasets.map(dataset=>'datasets/'+encodePart(dataset))})),
         datasets:union.datasets.map(dataset=>'datasets/'+encodePart(dataset)),
         ...(union.relations?.length?{relations:unionRelationFacts(union)}:{}),
-        ...(union.members?.some(member=>member.constants?.length)?{
-          constants:Object.fromEntries(union.members.filter(member=>member.constants?.length)
+        ...(members?.some(member=>member.constants?.length)?{
+          constants:Object.fromEntries(members.filter(member=>member.constants?.length)
             .map(member=>['datasets/'+encodePart(member.dataset),member.constants]))
         }:{}),
-        ...(union.members?{attributes:Object.fromEntries(
-          [...new Set(union.members.flatMap(member=>member.fields.map(([name])=>name)))].map(name=>[
-            name,union.members!.filter(member=>member.fields.some(([field])=>field===name))
+        ...(members?{attributes:Object.fromEntries(
+          [...new Set(members.flatMap(member=>member.fields.map(([name])=>name)))].map(name=>[
+            name,members!.filter(member=>member.fields.some(([field])=>field===name))
               .map(member=>'datasets/'+encodePart(member.dataset))
           ])
         )}:{})

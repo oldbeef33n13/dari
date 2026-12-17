@@ -57,25 +57,56 @@ function joinThroughBridge(query:Node,model:ModelCheckPort,unions:Node[]):Node|u
  const boundary=query.steps.findIndex((step:Node)=>step.name==='group_by'||step.name==='project');
  if(boundary<0)return;
  const prefix:Node[]=query.steps.slice(0,boundary);
- if(prefix.some(step=>!['filter','connect'].includes(step.name)))return;
- const edges=prefix.filter(step=>step.name==='connect');
- if(edges.length<2||edges.length!==unions.length||edges.some(edge=>edge.args[0]?.name!=='deny_none'))return;
- const bridgeName=edges[0].args[2]?.path?.[0];
- if(!bridgeName||edges.some(edge=>edge.args[2]?.path?.[0]!==bridgeName))return;
+ if(prefix.some(step=>!['filter','connect','exists'].includes(step.name)))return;
+ // Cut at a shared, required bridge. Each component retains its own joins,
+ // including optional descendants, with the original edge order and policies.
+ const connections=prefix.filter(step=>step.name==='connect');
+ const byBridge=new Map<string,Node[]>();
+ for(const edge of connections){
+  const [policy,endpoint,peer]=edge.args;
+  if(policy.name!=='deny_none'||!unions.some(b=>b.name===endpoint.path[0]))continue;
+  const name=peer.path[0];
+  if(!byBridge.has(name))byBridge.set(name,[]);
+  byBridge.get(name)!.push(edge);
+ }
+ const cut=[...byBridge].find(([,edges])=>edges.length>1);
+ if(!cut)return;
+ const [bridgeName,edges]=cut;
  const bridge=query.bindings.find((b:Node)=>b.name===bridgeName);
  const grain=bridge&&findDataset(model,bridge.value.args[0].path[0])?.grainKeys;
  if(!grain?.length)return;
- const endpoints=edges.map(edge=>unions.find(b=>b.name===edge.args[1].path[0]));
- if(endpoints.some(endpoint=>!endpoint)||new Set(endpoints).size!==edges.length)return;
- const {inputs,rewrite}=projectInputs(new Set([bridgeName,...unions.map(b=>b.name)]));
- // Both edges require a match. Select on a single endpoint before the
- // bridge join so its model operators still see the original columns.
+ const endpoints=edges.map(edge=>unions.find(b=>b.name===edge.args[1].path[0])!);
+ const owner=new Map(endpoints.map((endpoint,index)=>[endpoint.name,index]));
+ if(owner.size!==edges.length)return;
+ const remaining=prefix.filter(edge=>edge.name!=='filter'&&!edges.includes(edge));
+ // An independent satellite of the bridge is evaluated once, on the first side.
+ owner.set(bridgeName,0);
+ while(remaining.length){
+  const index=remaining.findIndex(edge=>edge.args.slice(1,3).some((arg:Node)=>owner.has(arg.path[0])));
+  if(index<0)return;
+  const [edge]=remaining.splice(index,1);
+  const [a,b]=edge.args.slice(1,3).map((arg:Node)=>arg.path[0]);
+  const branch=owner.get(a)??owner.get(b)!;
+  if(owner.has(a)&&owner.has(b)&&owner.get(a)!==owner.get(b))return;
+  owner.set(a,branch);
+  owner.set(b,branch);
+ }
+ const {inputs,rewrite}=projectInputs(new Set(owner.keys()));
+ const witnesses=prefix.filter(step=>step.name==='exists');
  const selections:Node[][]=edges.map(()=>[]);
  const filters:Node[]=[];
  for(const step of prefix){
-  if(step.name!=='filter')continue;
-  const sides=endpoints.flatMap((endpoint,index)=>referencesAlias(step,endpoint!.name)?[index]:[]);
-  if(sides.length===1)selections[sides[0]].push(step);
+  if(step.name!=='filter'){
+   if(!edges.includes(step))selections[owner.get(step.args[1].path[0])!].push(step);
+   continue;
+  }
+  const sides=new Set([...owner].filter(([name])=>referencesAlias(step,name)).map(([,index])=>index));
+  for(const witness of witnesses){
+   if(usesSlot(step,witness.slot))sides.add(owner.get(witness.args[1].path[0])!);
+  }
+  if(sides.size>1&&witnesses.some(w=>usesSlot(step,w.slot)))
+   throw new Fault('存在性条件与其他分支的条件引用了不同的关联端点。',step.at);
+  if(sides.size===1)selections[[...sides][0]].push(step);
   else filters.push(rewrite(step));
  }
  const result=query.steps.slice(boundary).map(rewrite);
@@ -91,14 +122,13 @@ function joinThroughBridge(query:Node,model:ModelCheckPort,unions:Node[]):Node|u
   for(const key of union.identityKeys)
    fields.push({k:'field',name:'endpoint_'+index+'_'+fields.length,value:ref(endpoint.name,key),at});
   for(const [name,value] of inputs){
-   if(value.path[0]===endpoint.name||(!index&&value.path[0]===bridgeName))
+   if(owner.get(value.path[0])===index)
     fields.push({k:'field',name,value,at});
   }
   const dimensions={k:'object',fields,at};
-  const columns={...dimensions,fields:fields.map((field:Node)=>({...field,value:ref('out',field.name)}))};
-  return {...query,start:ref(bridgeName),bindings:[bridge,endpoint],steps:[edge,...selections[index],
-   {k:'call',name:'group_by',args:[dimensions],at},
-   {k:'call',name:'project',args:[columns],at}]};
+  const bindings=query.bindings.filter((b:Node)=>b===bridge||owner.get(b.name)===index);
+  return {...query,start:ref(bridgeName),bindings,steps:[edge,...selections[index],
+   {k:'call',name:'project',args:[dimensions],at}]};
  });
  const joined=branches.slice(1).reduce<Node>((input,branch,index)=>{
   const keys=grain.map((_:string,i:number)=>({left:leftKey(i),right:rightKey(index+1,i)}));
@@ -157,7 +187,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
  const requested=selection.length?selection.map(node=>{
   const dataset=node.k==='ref'&&node.path.length===1?findDataset(model,node.path[0]):undefined;
   return members.find(member=>member.dataset===dataset?.id)??fail(node,'Select a concrete member of '+union.id);
- }):members;
+ }):members.filter(member=>union.datasets.includes(member.dataset));
  if(new Set(requested).size!==requested.length)fail(source,'Select each member of '+union.id+' at most once');
  const sources=new Map(Object.values(model.datasets).map(dataset=>[dataset.id,dataset]));
  const selected=selectMembers(requested,traits,source.scope??source);
@@ -171,7 +201,8 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    return child&&sibling&&child.predicate.member===sibling.predicate.member&&child.predicate.equals!==sibling.predicate.equals;
   });
  });
- if(disjoint&&connection?.args[0]?.name==='deny_none'&&connection.args[1].path[0]===binding.name){
+ if(!disjoint)fail(source.scope??source,'集合成员的身份范围重叠或无法证明互斥，请选择父集或互斥的子集');
+ if(connection?.args[0]?.name==='deny_none'&&connection.args[1].path[0]===binding.name){
   const edge=union.relations?.find(r=>r.symbol===connection.args[0].args[0].path[0]);
   if(['Optional','One'].includes(edge?.cardinality?.from??'')&&query.steps.every((step:Node)=>
     step===connection||!['connect','exists','pair'].includes(step.name))){

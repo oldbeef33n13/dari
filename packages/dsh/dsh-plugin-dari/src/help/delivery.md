@@ -1,12 +1,12 @@
-# 展示树与交付
+# `tree!` 与交付
 
-树节点写 `Component(attr = value) [children]`。tree! 只组织文本、组件引用和条件；计算、映射和格式准备放在前序 `data`或 `do`。
+树节点写 `Component(attr = value) [children]`。`tree!` 组织文本、组件引用和条件。计算、映射和格式准备放在前序 `data` 或 `do`。
 
 固定文案直接写字符串，查询结果用 `UseValue` 引用，例如 `p ["最近 7 天共 ", UseValue(ref = total), " 条"]`。
 
 UseValue(ref = a.b.c) 只接受直接标量引用，字面量、调用、算术和空值默认值处理提前放在 data 中。先用 data highest_value = map_opt(highest,$.value); 准备可选标量，再用 UseValue(ref = highest_value) 展示。记录字段可先在 `data` 或 `do` 中绑定。条件写 `if condition [...] else [...]`；可选行写 `if let Some(row) = highest [...] else [...]`，行存在不代表其中字段非空，可继续解构。各分支均检查类型，执行时只渲染选中分支。
 
-图表及 Table 直接内联在 Answer 或 Report 中，例如 `BarChart(data = rows,spec = {...})`。spec 不含 kind，组件标签决定种类。完整组件和配置见 `help::FIGURES_COMPONENTS`。
+图表和 Table 可直接内联在 Answer 或 Report 中，如 `BarChart(data = rows, spec = {...})`。组件配置见 `syntax::spec`。
 
 同一份 Answer 可按分析顺序穿插多张图、表和说明文字。需要在对话里交互时将组件直接写在 Answer 中，每张图用独立的业务标题。DSH Web 对前 16 张图和前 16 张表分别加载交互组件。改期和下钻按图单独判断，其他图表保持原始结果。
 
@@ -53,7 +53,7 @@ DSH Web 可从普通稿件推导下钻目标。在 IC 的 SQLite 工作区，设
 
 网络、存储、服务器和 PON 的受支持日均趋势也可回查。用户需要完整自然日时，对分桶时间列按 `>= start` 和 `< end` 过滤，边界分别为首日和截止日次日的当地零点。用 `calendar_bucket` 保留原始日键，图上再格式化为日期。设备等权口径需先求每台设备的日均值，再按日求设备均值。为所有分类提供可区分的系列名称，避免多个类别都映射为“其他”。不要为了交互修改用户指定的时间窗口。
 
-用户要看全部明细时，单数据集或 `from_union!(ic::DeviceBase, ic::DeviceBase::ALL)` 设备清单按业务字段明确排序后使用 `truncate(110)`，保留总条数。DSH 可在支持稳定排序的明细表上分页和搜索全部命中行。110 行是原文预览上限，不要写成用户只能查看前 110 行。用户明确只要前 N 条时仍使用 `top(N)`。需要在对话中筛选时把图和表直接放入 Answer，仅提供 Report 链接时正文不含这些交互组件。
+用户要看全部明细时，单数据集或 `from_union!(ic::AbstractDevice, ic::AbstractDevice::ALL)` 设备清单按业务字段明确排序后使用 `truncate(110)`，保留总条数。DSH 可在支持稳定排序的明细表上分页和搜索全部命中行。110 行是原文预览上限，不要写成用户只能查看前 110 行。用户明确只要前 N 条时仍使用 `top(N)`。需要在对话中筛选时把图和表直接放入 Answer，仅提供 Report 链接时正文不含这些交互组件。
 
 用户指定目标时，可在 `answer` 前写 `interaction! { on daily.memory { drill_down(by: ic::Site::SOURCE); } }`。这里 `daily` 是 `LineChart` 引用的远端表，`memory` 是其 `value` 绑定的数值列，按设备查看时用 `ic::NetworkDevice::SOURCE`。目标必须已出现在原查询的关系链中。检查回执中的警告，不得为启用动作擅自增加关联、删除过滤或修改聚合。首答无需另写明细查询。
 
@@ -87,6 +87,8 @@ interaction! {
 
 报告写 `report report = tree! { Report(title = "标题") [...] };`，Answer 用 UseReport(ref = report) 交付链接。title 用于 document.title 和链接名，默认取报告绑定名；正文标题用 h1、h2、h3，图表标题用 spec.title。支持 section、h1、h2、h3、p、div、span、ul、ol、li、blockquote、pre、code、strong、em、a、br、hr、UseValue；报告归档源码和 context。
 
-Answer 的图表为 SVG 附件与 Markdown 图片，Report 内嵌图表；Table 分别为 Markdown 表格和 HTML 表格。两处分别渲染、共享同次执行的数据。submit 回执提供本次实际展示的数据文档：图表为 CSV，表格为 Markdown，UseValue 按引用列出展示值；按 answer/reports 路径与图表编号定位。根据回执理解数据，无需读取 HTML 或 SVG 附件。Answer 和各 Report 按实际展示顺序分别编号“图 1、图 2”与“表 1、表 2”；未选中分支不占编号，title 无需手写编号。
+Answer 用 SVG 附件与 Markdown 图片展示图表，用 Markdown 展示 Table。Report 内嵌图表并将 Table 渲染为 HTML 表格。两处共享同次执行的数据。SVG 内嵌最终图表输入的 CSV 和 `spec`。
 
-数值默认最多两位小数并去尾零，Int 保留整数。Percent(12.0) 与 Ratio(0.12) 都显示为 12%，原值、排序和计算不变；无需手动乘以 100。UseValue 用 precision = 3 覆盖数值精度（静态整数 0..12）；图表与 Table 的类型展示、精度和数据形态见图表分册。
+`dari_submit` 回执提供实际展示的图表 CSV、Markdown 表格和按引用列出的 UseValue 展示值。按 `answer` 或 `reports` 路径和编号定位。Answer 和各 Report 按展示顺序分别编号“图 1、图 2”和“表 1、表 2”，只计选中分支的组件。普通表格的原始 Int 和 Float 列按展示行统计非空、零值和非零个数、极值及合计。带换算或值标签的列跳过统计。
+
+UseValue 的数值精度和时间格式见 `syntax::formats`。

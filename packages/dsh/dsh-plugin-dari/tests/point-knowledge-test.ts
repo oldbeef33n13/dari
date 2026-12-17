@@ -57,7 +57,7 @@ alternatives.relations.direct={from_dataset:'datasets/n0',to_dataset:'datasets/n
 const both=routePoints(alternatives,{from:'datasets/n0',to:'datasets/n3'});
 assert.deepEqual(both.paths.map(p=>p.edges.length),[1],'direct connection suppresses longer detours');
 assert.deepEqual(routePoints(alternatives,{from:'datasets/n0',to:'datasets/n3'}),both,'stable path order');
-assert.equal(routePoints(graph,{from:'datasets/a',to:'datasets/a'}).paths[0].edges.length,0);
+assert.deepEqual(routePoints(graph,{from:'datasets/a',to:'datasets/a'}).paths,[], 'no nonempty cycle from a');
 const twenty=routeGraph(2);
 for(let i=0;i<20;i++)twenty.relations['direct'+i]={from_dataset:'datasets/n0',to_dataset:'datasets/n2'};
 assert.equal(routePoints(twenty,{from:'datasets/n0',to:'datasets/n2'}).paths.length,20);

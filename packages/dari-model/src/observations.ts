@@ -1,3 +1,4 @@
+import {projectedTime} from './projected-time.ts';
 import {provesGrain} from './grain-proof.ts';
 import {intentInputs,type IntentType} from '@local/dari-core';
 import {isDeepStrictEqual} from 'node:util';
@@ -211,6 +212,8 @@ export function checkedDetail(backend:Backend,source:string){
     throw Error('缺少原始分组');
   const fields=projection.value.fields;
   const original=(key:QueryExprType)=>{
+    const time=projectedTime(key,fields);
+    if(time)return time;
     if(key.kind!=='output'||!fields[key.name])throw Error('分组没有原始列');
     return fields[key.name];
   };

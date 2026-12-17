@@ -8,7 +8,7 @@ export const vocabulary:Vocabulary={
     tenant:{labels:['租户'],unit:'个'},
     network:{labels:['网络设备'],unit:'台'},
     server:{labels:['服务器'],unit:'台'},
-    all:{labels:['六域设备','六类设备'],unit:'台'},
+    all:{labels:['五域设备','六域设备','六类设备'],unit:'台'},
     unspecified:{labels:['设备'],unit:'台'},
   },
   framing:/^任务 [A-Z]\d+-\d+：/,
@@ -54,7 +54,7 @@ export const vocabulary:Vocabulary={
           /^([\p{Script=Han}A-Za-z0-9_-]{1,64}?)这个站点/u],
   },
   decisions:{
-    unspecified:{question:'要统计哪类设备？',options:{
+    unspecified:{question:'要统计哪类设备？全量范围含网络、服务器、存储、光接入和协作，旧称六域的 FC 交换机现归入存储。',options:{
       '六域设备（含无源分光器）':{population:'all'},'网络设备':{population:'network'},'其他设备范围':null}},
     'all/online':{question:'六域设备如何认定在线？',options:{
       '仅正常':{population:'all',condition:'normal'},'正常和告警':{population:'all',condition:'online'}}},

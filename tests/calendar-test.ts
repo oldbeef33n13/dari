@@ -3,6 +3,20 @@ import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {analyze,check} from '../packages/dari-core/src/compiler.ts';
 import {resolve} from './support.ts';
+const scalarValue=(expr:string)=>resolve(check(`data x=${expr};answer tree! {Answer [UseValue(ref=x)]};`)).values.x;
+const instants=['EpochMillis(0)','DateTimeUtc("1970-01-01T00:00:00Z")','DateTimeTz("1970-01-01T01:00:00+01:00[Europe/Paris]")'];
+for(const left of instants){
+ for(const right of instants){
+  assert.equal(scalarValue(`${left} == ${right}`),true);
+  assert.equal(scalarValue(`${left} - ${right}`),0);
+ }
+ assert.equal(scalarValue(`time_bucket(${left},BucketUnit::Hour)`),'1970-01-01T00:00:00.000Z');
+}
+for(const [zone,input,expected] of [
+ ['Asia/Kathmandu','2026-01-01T00:40:00Z','2026-01-01T00:15:00.000Z'],
+ ['America/New_York','2026-11-01T05:30:00Z','2026-11-01T05:00:00.000Z'],
+ ['America/New_York','2026-11-01T06:30:00Z','2026-11-01T06:00:00.000Z'],
+])assert.equal(scalarValue(`time_bucket(DateTimeUtc("${input}"),BucketUnit::Hour,TimeZone("${zone}"))`),expected);
 const db=new DatabaseSync(':memory:');
 const evaluate=(expression:string)=>{
  const p=check(`data result=${expression};answer tree! {Answer []};`);

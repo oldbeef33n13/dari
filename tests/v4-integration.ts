@@ -57,7 +57,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             let k=from(ic::NetworkDeviceKpi::SOURCE);
             let ids=k |> project({id:k.device_kpi_res_id}) |> distinct();
             let selected=k |> filter(exists(ids));
-            let g=selected |> group_by({device:k,hour:k.device_kpi_utc_hour});
+            let g=selected |> group_by({device:k,hour:utc_bucket(k.device_kpi_ts_raw,BucketUnit::Hour)});
             let result=g |> project({id:g.device.device_kpi_res_id,hour:g.hour,cpu:avg(g.device.device_cpu_sample)});
             result |> filter(exists(ids)) |> order_by(asc(result.id)) |> top(5)
         `);
@@ -67,7 +67,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         assert.throws(() => check(observations.replace('g.device.device_kpi_res_id','g.device.device_name'),bridge.model), /does not determine/);
         const composite = query(`
             let a=from(ic::CurrentAlarm::SOURCE);
-            let devices=from_union!(ic::DeviceBase,ic::DeviceBase::ALL);
+            let devices=from_union!(ic::AbstractDevice,ic::AbstractDevice::ALL);
             let chosen=devices |> filter(deny_none(devices.vendor == "Huawei"));
             let hit=a |> filter(exists(ic::DEVICE_HAS_MAIN_ALARM,chosen,a,True));
             let g=hit |> group_by({device:deny_none({kind:a.resource_kind,id:a.main_device_id})});
@@ -86,7 +86,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         for (const policy of ['allow_none','deny_none']) {
             const publicJoin = query(`
                 let a=from(ic::CurrentAlarm::SOURCE);
-                let d=from_union!(ic::DeviceBase,ic::DeviceBase::ALL);
+                let d=from_union!(ic::AbstractDevice,ic::AbstractDevice::ALL);
                 let chosen=d |> filter(deny_none(d.vendor == "Huawei"));
                 let hit=a |> connect(${policy}(ic::DEVICE_HAS_MAIN_ALARM),chosen,a);
                 let result=hit |> project({device:chosen.device_id,csn:a.alarm_csn});
@@ -96,9 +96,9 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         }
         const bridgeJoin=query(`
             let a=from(ic::CurrentAlarm::SOURCE);
-            let x=from_union!(ic::DeviceBase,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]);
-            let y=from_union!(ic::DeviceBase,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]);
-            let z=from_union!(ic::DeviceBase,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]);
+            let x=from_union!(ic::AbstractDevice,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]);
+            let y=from_union!(ic::AbstractDevice,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]);
+            let z=from_union!(ic::AbstractDevice,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]);
             let p=a |> connect(deny_none(ic::DEVICE_HAS_MAIN_ALARM),x,a);
             let q=p |> connect(deny_none(ic::DEVICE_HAS_MAIN_ALARM),y,a);
             let r=q |> connect(deny_none(ic::DEVICE_HAS_MAIN_ALARM),z,a);
@@ -220,6 +220,9 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             rows |> order_by(desc(rows.before)) |> top(1)
         `);
         equivalent(paired,paired.replace('let g=', 'let other=b; let g=').replace('pair(b)','pair(other)'));
+        check(paired.replace('top(1)', 'top(1) |> count_distinct(rows.before)'),bridge.model);
+        check(query(`let a=from(ic::NetworkDeviceKpi::SOURCE);
+            a |> group_by({}) |> project({n:count()}) |> nth(1)`),bridge.model);
 
         const ranked = query(`
             let k=from(ic::ServerKpi::SOURCE);
@@ -279,7 +282,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
 
         if (dialect === 'Sqlite') {
             const union = `data rows=query_remote! {
-                let d=from_union!(ic::DeviceBase,ic::DeviceBase::ALL);
+                let d=from_union!(ic::AbstractDevice,ic::AbstractDevice::ALL);
                 let a=d |> filter(d.resource_kind == ic::ResourceKind::Server || d.resource_kind == ic::ResourceKind::Storage)
                     |> project({id:d.device_id});
                 a |> order_by(asc(a.id)) |> truncate(5)
@@ -338,7 +341,6 @@ try {
         assert.deepEqual(slots[1], {
             1:{type:'Int',ref:'prev_data'},
             2:{type:'Float',value:0.25},
-            3:{type:'Bool',value:dialect==='sqlite' ? 0 : false},
         });
         assert.deepEqual(slots[2], slots[1]);
     }

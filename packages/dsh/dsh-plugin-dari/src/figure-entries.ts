@@ -1,0 +1,25 @@
+export const figureEntries = {
+  LineChart: [
+    '`LineChart(data = rows, spec = {x: $.hour, value: $.rate})` 绘制单条折线。横轴由字段类型推导，可用 `x_axis` 指定。',
+    '长表加 `series: $.port`，要求横轴和序列键组成唯一坐标。宽表用 `series: [{value: $.rate, label: "速率", unit: "%"}]`，各列共用数值轴时单位须一致，且不能搭配 `second`。输入为 `pivot` 结果时，可直接写 `LineChart(data = trend)`。空值默认断线，可用 `connect_nulls: True` 连接。',
+    '时间轴见 `syntax::formats`，组合示例见 `faq::MULTI_SERIES`。',
+  ].join('\n\n'),
+  AreaChart: '`AreaChart(data = rows, spec = {x: $.time, value: $.amount})` 绘制填充面积图。可用 `series: $.group` 指定长表序列，坐标须唯一。`stack` 可选 `Stack::None`、`Stack::Total` 或 `Stack::Percent`，堆叠要求值的业务类型允许 Sum。横轴和时间格式见 `syntax::formats`。',
+  BarChart: '`BarChart(data = rows, spec = {category: $.name, value: $.amount})` 逐行比较单个数值指标，颜色按类别。带分组列的同一指标见 `figures::GroupedBarChart`。方向和数值轴基线见 `syntax::spec`。',
+  GroupedBarChart: '`GroupedBarChart(data = rows, spec = {category: $.week, series: $.group, value: $.amount})` 将同一数值指标的各组并列展示。长表每个类别与分组组合须唯一。',
+  MultiBarChart: '`MultiBarChart(data = rows, spec = {category: $.week, metrics: [{value: $.a, label: "甲", unit: "%"}, {value: $.b, label: "乙", unit: "%"}]})` 将宽表中的独立指标并列展示。各列保留业务类型，共用数值轴的序列须显式声明相同单位。',
+  StackedBarChart: '`StackedBarChart(data = rows, spec = {category: $.week, series: $.group, value: $.amount})` 按长表分组堆叠。类别与分组组合须唯一，值的业务类型须允许 Sum。`mode` 默认为 `StackMode::Absolute`，`StackMode::Percent` 显示类别内部构成比。',
+  PieChart: '`PieChart(data = rows, spec = {x: $.category, value: $.total})` 按类别显示数值份额，可用 `donut` 配置环形样式。各输入行分别成扇区，枚举类别默认使用模型发布的名称。标签覆盖见 `syntax::spec`。',
+  ScatterChart: '`ScatterChart(data = rows, spec = {x: $.width, value: $.height})` 逐行绘制散点，横纵轴都用数值字段。可加 `size: $.weight` 用数值映射点大小。',
+  Histogram: '`Histogram(data = rows, spec = {value: $.measurement, bins: 20})` 对原始数值观测分桶计数。可省略 `bins`，显式指定时取 1 到 200。',
+  BoxPlot: '`BoxPlot(data = rows, spec = {x: $.category, value: $.measurement})` 按类别计算并展示分布统计。`value` 选择原始数值观测。',
+  Heatmap: '`Heatmap(data = rows, spec = {x: $.hour, series: $.day, value: $.total})` 用颜色表示两个类别维度交叉的数值。每个横轴与系列组合须唯一。',
+  RadarChart: '`RadarChart(data = rows, spec = {x: $.metric, series: $.group, value: $.score})` 比较各对象的指标。至少有三个不同指标，每个指标与对象组合须唯一。',
+  Sankey: '`Sankey(data = edges, spec = {x: $.source, series: $.target, value: $.weight})` 连接起点与终点。权重 `value` 可省略，输入行中的平行边分别保留。',
+  NetworkGraph: '`NetworkGraph(data = edges, nodes = nodes, spec = {x: $.source, series: $.target})` 用边表的两个字段连接节点。`nodes` 至少有 `id` 和 `depth`，节点 ID 须唯一。可加 `value: $.weight` 指定边权重，平行边分别保留。',
+  Gauge: '`Gauge(data = rows, spec = {x: $.name, value: $.percent})` 按名称绘制仪表，显示值范围为 0 到 100。业务比例类型的显示尺度见 `syntax::formats`。',
+  Table: [
+    '`Table(data = rows, spec = {columns: [$.name, $.value], labels: {value: "数值"}})` 选择要展示的字段、列序和表头。`columns` 可省略，也接受字符串列名。普通表格可用 `scales: {value: {factor: 0.000001, unit: "MB/s"}}` 在展示时将 byte/s 换算成 MB/s。',
+    '`Table(data = trend)` 可展示透视结果，列由结果生成，支持 `title` 和行索引的时间格式。数值显示换算和时间格式见 `syntax::formats`。',
+  ].join('\n\n'),
+};

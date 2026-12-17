@@ -31,6 +31,23 @@ assert.equal(routes.truncated,true);
 assert.deepEqual(routes.paths.map(path=>path.nodes[1]),intermediates.slice(0,20).map(node=>'datasets/'+node));
 assert.equal(routePoints(parallel,{from:'datasets/start',to:'datasets/isolated'}).status,'not_connected');
 
+const bridge=graph(['device','site','label'],[['device','site'],['device','label']]);
+bridge.relations.edge000.cardinality={from:'Many0',to:'One'};
+bridge.relations.edge001.cardinality={from:'Optional',to:'Many1'};
+const device='datasets/device',site='datasets/site',label='datasets/label';
+for(const via of [[],[site]]){
+  const withinType=routePoints(bridge,{from:device,to:device,via});
+  assert.equal(withinType.status,'connected');
+  assert.deepEqual(withinType.paths.map(path=>path.nodes),[[device,site,device]]);
+  assert.deepEqual(withinType.paths[0].edges.map(edge=>edge.relation),['relations/edge000','relations/edge000']);
+}
+assert.equal(routePoints(bridge,{from:device,to:device,via:[label]}).status,'not_connected');
+assert.equal(routePoints(bridge,{from:site,to:site}).status,'not_connected');
+assert.deepEqual(routePoints(bridge,{from:label,to:label}).paths.map(path=>path.nodes),[[label,device,label]]);
+const cycle=graph(['a','b','c'],[['a','b'],['b','c'],['c','a']]);
+assert.deepEqual(routePoints(cycle,{from:'datasets/a',to:'datasets/a',via:['datasets/b','datasets/c']})
+  .paths.map(path=>path.nodes),[['datasets/a','datasets/b','datasets/c','datasets/a']]);
+
 const branch=graph(['start','hub','waypoint','end'],[['start','hub'],['hub','waypoint'],['hub','end']]);
 const query={from:'datasets/start',to:'datasets/end',via:['datasets/waypoint']};
 assert.equal(routePoints(branch,query).status,'not_connected');

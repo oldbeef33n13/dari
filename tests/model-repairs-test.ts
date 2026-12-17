@@ -53,6 +53,38 @@ const identityModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
 }};
 analyze(identityAggregate,identityModel);
 assert(checkedIdentity);
+const relatedProjection=`data result=query_remote! {
+ let np=from(demo::DeviceKpi);
+ let linked=np |> connect(demo::Peer).as!(nd);
+ let g=linked |> group_by(np);
+ g |> project({name:g.nd.name,n:count()})
+};answer tree! {Answer []};`;
+const peerId='device-peer';
+const peerDataset={...dataset,id:peerId,symbol:'demo::DevicePeer',identityKeys:['device_id'],identityAttributes:['name'],
+ members:Object.fromEntries(Object.entries(dataset.members).map(([key,member])=>[key,{...member,owner:peerId}]))};
+const peer={kind:'relation' as const,id:'peer',symbol:'demo::Peer',from:dataset.id,to:peerDataset.id,
+ fromCardinality:'One' as const,toCardinality:'One' as const,fromIdentityDeterminesJoin:true};
+let checkedRelatedProjection=false;
+const relatedModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
+ ...dataset,identityKeys:['device_id'],identityAttributes:['name']
+},[peerDataset.symbol]:peerDataset},relations:{...model.relations,[peer.symbol]:peer},check_type(){
+ checkedRelatedProjection=true;
+ throw new Error('test stops after checking the translated plan');
+}};
+const [relatedDiagnostic]=analyze(relatedProjection,relatedModel).diagnostics;
+assert.equal(relatedDiagnostic.code,'identity-projection');
+assert.equal(relatedDiagnostic.expression,'g.nd.name');
+assert.equal(relatedDiagnostic.at,relatedProjection.indexOf('g.nd.name'));
+assert.equal(relatedDiagnostic.end,relatedDiagnostic.at+'g.nd.name'.length);
+assert.match(relatedDiagnostic.suggestion!,/\bnd\.name\b/);
+const unprovenProjection=relatedProjection.replace('g.nd.name','g.nd.tenant_id');
+assert.equal(analyze(unprovenProjection,relatedModel).diagnostics[0].suggestion,undefined);
+const manyPeers={...relatedModel,relations:{...relatedModel.relations,[peer.symbol]:{...peer,toCardinality:'Many0' as const}}};
+assert.equal(analyze(relatedProjection,manyPeers).diagnostics[0].suggestion,undefined);
+assert.equal(checkedRelatedProjection,false);
+analyze(relatedProjection.replace('g.nd.name','nd.name'),relatedModel);
+assert(checkedRelatedProjection);
+
 const tenant=dataset.members.tenant_id;
 const partitionModel={...model,check_type(intent,encoded){
  const join=intent.steps[0];
@@ -195,3 +227,22 @@ const sequential=rejected(scopeQuery(
  `${probe} |> filter(exists(demo::Peer, a, c, c.name == "C")) |> project({name:a.name})`
 ),'passed binding checks');
 assert.match(sequential.message,/passed binding checks/);
+
+function capturePeerPlan(source:string){
+ let plan:unknown;
+ const checker={...model,datasets:{...model.datasets,[dataset.symbol]:{...dataset,identityKeys:['device_id']}},
+ relations:{...model.relations,'demo::Peer':{
+  kind:'relation' as const,id:'peer',symbol:'demo::Peer',from:dataset.id,to:dataset.id,
+  fromCardinality:'One' as const,toCardinality:'Many0' as const
+ }},check_type(intent:unknown){plan=intent;throw new ModelCheckFailure([{message:'captured peer plan'}]);}};
+ assert.match(analyze(source,checker).diagnostics[0].message,/captured peer plan/);
+ assert.ok(plan);
+ return plan;
+}
+for(const predicate of ['exists(selected)', 'exists(selected) && True', '!exists(selected)', 'exists(selected) || b.name == "B"']){
+ const projectedPeer=scopeQuery(
+  `let selected=c |> project({id:c.device_id}); a |> filter(exists(demo::Peer, a, b, ${predicate})) |> project({name:a.name})`);
+ const explicitProjectedPeer=scopeQuery(
+  `let selected=c |> project({id:c.device_id}); let admitted=b |> filter(${predicate}); a |> filter(exists(demo::Peer, a, admitted, True)) |> project({name:a.name})`);
+ assert.deepEqual(capturePeerPlan(projectedPeer),capturePeerPlan(explicitProjectedPeer));
+}

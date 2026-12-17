@@ -51,16 +51,16 @@ export async function createIntegration(options:{model?:string;database?:string;
    return {...page,total:typeof total==='number'?total:undefined};
   });
  }
- // A single DeviceBase member has two projection wrappers outside the
+ // A single AbstractDevice member has two projection wrappers outside the
  // ordered LIMIT. Bind OFFSET beside that limit, never outside a projection
  // or in an arbitrary nested query. Neither wrapper adds any parameters.
  function offsetReader(plan:unknown,parameters:unknown[],deviceKindIndex?:number){
   const query=bridge.bind(plan,parameters);
-  const terminal=/\sLIMIT (\d+)(\) AS __device_cast\) AS __cast_projection)?$/;
+  const terminal=/\sLIMIT (\d+)(\) AS __(?:device|union)_cast\) AS __cast_projection)?$/;
   const limit=terminal.exec(query.sql);
   if(dialect!=='Sqlite'||query.pivot||!limit||Number(limit[1])!==query.max_rows)
    throw Error('Unsupported page query');
-  // A DeviceBase page can tie on the device ID across domains. The trusted
+  // A AbstractDevice page can tie on the device ID across domains. The trusted
   // caller supplies the checked ResourceKind ordinal, never a SQL identifier.
   // This is a final SQLite tie-break only. Authored enum order remains invalid.
   let tie='';

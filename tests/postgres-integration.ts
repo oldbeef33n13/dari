@@ -46,7 +46,7 @@ function source(filter = '', terminal = 'truncate(4)') {
         let a = from(ic::NetworkDevice::SOURCE);
         let b = from(ic::NetworkDevice::SOURCE);
         let x = a ${filter};
-        let both = union_all!(ic::DeviceBase, [x, b]);
+        let both = union_all!(ic::AbstractDevice, [x, b]);
         let projected = both |> project({id:both.device_id, Name:both.name});
         projected |> order_by(asc(projected.Name), asc(projected.id)) |> ${terminal}
     };

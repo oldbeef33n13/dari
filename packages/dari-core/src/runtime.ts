@@ -97,6 +97,7 @@ function dayZoneParameter(intent:IntentType,key:string):number|undefined{
  if(intent.source.kind!=='regroup'||field?.kind!=='output')return;
  const group=intent.steps.find(step=>step.kind==='group_by')?.value;
  const input=group?.kind==='record'?group.fields[field.name]:undefined;
+ if(input?.kind==='projected_bucket'&&input.unit==='Day'&&input.timeZone?.kind==='parameter')return input.timeZone.index;
  if(input?.kind==='output')return dayZoneParameter(intent.source.inputs[0],input.name);
 }
 
@@ -333,7 +334,11 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,par
   return plainValue(n);
  }
  function plainValue(n:Node):any {if(n.k==='array')return n.items.map(value);if(n.k==="unary"){const v=operand(n.value);return v===null?null:n.op==='!'?!v:-v;}if(n.k==="binary"){
-  const a=operand(n.left),b=operand(n.right);
+  const read=(node:Node)=>{
+   const result=operand(node);
+   return n.instantOperands&&result!==null?epochMillis(result):result;
+  };
+  const a=read(n.left),b=read(n.right);
   if(n.op==='&&'||n.op==='||'){
    const decisive=n.op==='||';
    if(a===decisive||b===decisive)return decisive;

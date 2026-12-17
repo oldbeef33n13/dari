@@ -9,7 +9,6 @@ const entities:Record<string,Entity>={
  NetworkDevice:{data:'NetworkDevice::SOURCE',key:'id',ctor:'NetworkDeviceById',name:'device_name',type:'网络设备'},
  Server:{data:'ServerDevice::SOURCE',key:'id',ctor:'ServerById',name:'name',type:'服务器'},
  Storage:{data:'StorageDevice::SOURCE',key:'id',ctor:'StorageById',name:'name',type:'存储设备'},
- FcSwitch:{data:'FcSwitch::SOURCE',key:'id',ctor:'FcSwitchById',name:'name',type:'FC 交换机'},
  PonElement:{data:'PonDevice::SOURCE',key:'id',ctor:'PonElementById',name:'pon_name',type:'PON 网元'},
  terminal:{data:'TerminalDevice::SOURCE',key:'res_id',ctor:'TerminalById',name:'name',type:'终端',
   fields:{status:'运行状态',ip:'IP 地址',ipv6:'IPv6 地址',mac:'MAC 地址',os_name:'操作系统',vendor:'厂商',model:'型号',
@@ -50,8 +49,6 @@ const lists:Record<string,Edge>={
  serverLinks:['Server','link','PHYSICAL_LINK_ATTACHED_SERVER','物理链路'],
  storagePorts:['Storage','storagePort','STORAGE_DEVICE_HAS_STORAGE_PORT','存储端口'],
  storageLinks:['Storage','link','STORAGE_DEVICE_ATTACHED_LINK','物理链路'],
- fcPorts:['FcSwitch','storagePort','FC_SWITCH_HAS_STORAGE_PORT','端口'],
- fcLinks:['FcSwitch','link','FC_SWITCH_ATTACHED_LINK','物理链路'],
  ponLinks:['PonElement','link','PON_DEVICE_ATTACHED_LINK','物理链路'],
  networkTerminals:['NetworkDevice','terminal','TERMINAL_DEVICE_ACCESSED_THROUGH_NETWORK_DEVICE','接入终端'],
  ponTerminals:['PonElement','terminal','TERMINAL_DEVICE_ACCESSED_THROUGH_PON_DEVICE','接入终端'],
@@ -71,7 +68,6 @@ const single:Edge[]=[
  ['serverPort','Server',lists.serverPorts[2],'所属设备'],
  ['serverOptical','Server',lists.serverOptics[2],'所属设备'],
  ['storagePort','Storage',lists.storagePorts[2],'所属设备'],
- ['storagePort','FcSwitch',lists.fcPorts[2],'所属设备']
 ];
 const attributeLabels:Record<string,string>={
  slot_id:'槽位',server_fan_health:'健康状态',server_fan_manufacturer:'厂商',sn:'序列号',
@@ -188,26 +184,24 @@ function endpoint(backend:Backend,id:string,side:'A'|'Z',prepare:boolean,display
  const result=query(backend,prepare,display,`
   let l=from(ic::PhysicalLink::SOURCE);
   let n=from(ic::NetworkDevice::SOURCE);
-  let f=from(ic::FcSwitch::SOURCE);
   let s=from(ic::ServerDevice::SOURCE);
   let p=from(ic::PonDevice::SOURCE);
   let d=from(ic::StorageDevice::SOURCE);
   let t=from(ic::NetworkPort::SOURCE);
   let items=l |> filter(l.physical_link_id == ic::PhysicalLinkById(${JSON.stringify(id)}))
    |> connect(allow_none(ic::PHYSICAL_LINK_${side}_DEVICE),l,n)
-   |> connect(allow_none(ic::FC_SWITCH_AT_LINK_${side}_END),f,l)
    |> connect(allow_none(ic::SERVER_DEVICE_AT_LINK_${side}_END),s,l)
    |> connect(allow_none(ic::PON_DEVICE_AT_LINK_${side}_END),p,l)
    |> connect(allow_none(ic::STORAGE_DEVICE_AT_LINK_${side}_END),d,l)
    |> connect(allow_none(ic::NETWORK_PORT_AT_LINK_${side}_END),t,l)
-   |> project({id:l.physical_link_id,net:n.id,netName:n.device_name,fc:f.id,fcName:f.name,
+   |> project({id:l.physical_link_id,net:n.id,netName:n.device_name,
      server:s.id,serverName:s.name,pon:p.id,ponName:p.pon_name,storage:d.id,
      storageName:d.name,port:t.port_id,portName:t.port_name,parent:t.ref_parent_ne});
   items |> order_by(asc(items.id)) |> top(2)`);
  if(!result||result.rows.length!==1)return [];
  const r=result.rows[0];
  if(r.id!==id)throw Error('Unverified link');
- const kinds:Record<string,string>={net:'NetworkDevice',fc:'FcSwitch',server:'Server',pon:'PonElement',storage:'Storage'};
+ const kinds:Record<string,string>={net:'NetworkDevice',server:'Server',pon:'PonElement',storage:'Storage'};
  const deviceKeys=Object.keys(kinds).filter(k=>text(r[k]));
  const links:NavLink[]=[];
  if(deviceKeys.length===1){

@@ -18,6 +18,7 @@ function closed(name:string,variants:string[]):Type{
 }
 export const calendarTypes:Record<string,Type>={
  DateStyle:closed('DateStyle',['Date','DateTime','Time']),
+ BucketUnit:closed('BucketUnit',['Year','Quarter','Month','Week','Day','Hour','Raw','HourOfDay','DayOfWeek','MonthOfYear']),
  CalendarUnit:closed('CalendarUnit',['Year','Quarter','Month','Week','Day']),
  Weekday:closed('Weekday',['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday']),
  DateOverflow:closed('DateOverflow',['Reject','Clamp']),
@@ -104,9 +105,24 @@ for(const name of ['intersection','overlaps','contains','is_empty'])calendarFunc
   return name==='overlaps'?start<end:range(start,end<start?start:end,a[rangeBrand]);}
 };
 
-export function utcBucket(value:unknown,unit:string):string|null{
+export const calendarParts=['HourOfDay','DayOfWeek','MonthOfYear'] as const;
+export function isCalendarPart(unit:string):unit is typeof calendarParts[number]{
+ return calendarParts.some(part=>part===unit);
+}
+function calendarPart(value:unknown,unit:typeof calendarParts[number],zone:unknown){
+ const instant=epochMillis(value);
+ const local=new Date(instant+offsetAt(instant,canonicalZone(zone)));
+ switch(unit){
+  case 'HourOfDay':return local.getUTCHours();
+  case 'DayOfWeek':return local.getUTCDay()||7;
+  case 'MonthOfYear':return local.getUTCMonth()+1;
+ }
+}
+export function utcBucket(value:unknown,unit:string):string|number|null{
  if(value===null)return null;
- if(typeof value!=='string')throw Error('utc_bucket requires a DateTimeUtc encoded string');
+ if(unit==='Raw')return dateTimeUtc(value);
+ if(isCalendarPart(unit))return calendarPart(value,unit,'UTC');
+ if(unit==='Hour')return dateTimeUtc(Math.floor(epochMillis(value)/3600000)*3600000);
  if(!['Year','Quarter','Month','Week','Day'].includes(unit))throw Error('Unsupported UTC calendar bucket '+unit);
  return dateTimeUtc(dateMillis(floor(dateOf(value,'UTC'),unit)));
 }
@@ -125,9 +141,15 @@ function offsetAt(ms:number,zone:string):number {
 const zonedBuckets=new Map<string,string>();
 const validatedZones=new Map<string,string>();
 function canonicalZone(zone:unknown):string{if(typeof zone==='string'){const prior=validatedZones.get(zone);if(prior!==undefined)return prior;}const id=timeZone(zone);if(validatedZones.size>=64)validatedZones.delete(validatedZones.keys().next().value!);validatedZones.set(String(zone),id);return id;}
-export function calendarBucket(value:unknown,unit:string,zone:unknown):string|null {
+export function calendarBucket(value:unknown,unit:string,zone:unknown):string|number|null {
  if(value===null)return null;
- if(typeof value!=='string')throw Error('calendar_bucket requires DateTimeUtc');
+ if(unit==='Raw')return dateTimeUtc(value);
+ if(isCalendarPart(unit))return calendarPart(value,unit,zone);
+ if(unit==='Hour'){
+  // Preserve the offset of each occurrence of a repeated local hour.
+  const instant=epochMillis(value),offset=offsetAt(instant,canonicalZone(zone));
+  return dateTimeUtc(Math.floor((instant+offset)/3600000)*3600000-offset);
+ }
  if(!['Year','Quarter','Month','Week','Day'].includes(unit))throw Error('Unsupported calendar bucket '+unit);
  const id=canonicalZone(zone),date=floor(dateOf(value,id),unit),key=id+'/'+date;
  const previous=zonedBuckets.get(key);if(previous!==undefined)return previous;

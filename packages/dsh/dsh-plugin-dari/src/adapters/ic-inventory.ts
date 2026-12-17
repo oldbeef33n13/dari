@@ -44,7 +44,7 @@ export function icInventory(knowledge:Knowledge,config:PluginConfig){
       fields:{...equipment,duration:{column:'service_duration',type:'integer',allow:['gt','ge','lt','le','eq','ne']}}},
     all:{
       groups:bySite('all'),
-      from:'from_union!(ic::DeviceBase, ic::DeviceBase::ALL)',
+      from:'from_union!(ic::AbstractDevice, ic::AbstractDevice::ALL)',
       identity:'{kind:g.resource_kind, id:g.device_id}',
       scopes:{tenant:name=>({
         expression:'let t = from(ic::Tenant::SOURCE);',

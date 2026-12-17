@@ -36,7 +36,7 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
    const scopes=[...model.abstractDatasetUnions?.values()??[]].filter(item=>item.rowType===point.symbol);
    const union=scopes.find(item=>item.all);
    const knowledgeId=type&&typeId(type.name);
-   const memberList=union?{symbol:union.all,source:union.id,traits:unionTraits(union).map(t=>t.symbol),scopes:scopes.filter(item=>!item.all).map(item=>item.id),members:union.datasets.map(id=>datasets.find(d=>d.id===id)?.symbol??id)}:undefined;
+   const memberList=union?{symbol:union.all,source:union.id,identityKeys:union.identityKeys??[],traits:unionTraits(union).map(t=>t.symbol),scopes:scopes.filter(item=>!item.all).map(item=>item.id),members:union.datasets.map(id=>datasets.find(d=>d.id===id)?.symbol??id)}:undefined;
    return [point.id,{...(knowledgeId?{knowledgeId}:{}),...(!point.member&&cast?{typeContract:{type:point.symbol,cast,...(memberList?{memberList}:{})}}:!point.member&&type?{typeContract:typeContract(type,true)}:{})}];
   }
   const dataset=datasets.find(d=>d.id===point.dataset);

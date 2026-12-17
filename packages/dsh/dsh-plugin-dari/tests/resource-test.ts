@@ -26,6 +26,11 @@ try {
  assert.equal(data.manuals[5].body,data.manuals[8].body);
  assert.match(data.manuals[4].body,/scales:.*factor:.*unit:/);
  assert.deepEqual(data.errors.map((error:any)=>error.id),['help::LOCAL','ops::join','help/../x']);
+ const requests=['syntax::query_remote!', 'ops::connect', 'ops::exists', 'faq::INTERMEDIATE_QUERY', 'faq::KEEP_ZERO'];
+ const response=await call('dari_kg_info',{ids:requests});
+ assert.deepEqual(response.data.manuals.map((entry:any)=>entry.id),requests);
+ assert.match(response.data.manuals[3].body,/全量/);
+ assert.match(response.data.manuals[4].body,/allow_none/);
  mkdirSync(join(root,'reports'));
  const local=join(root,'reports/a.dari');writeFileSync(local,'data a = 1; answer tree! { Answer [p [UseValue(ref=a)]] };');
  for(const path of ['reports/a.dari','./reports/a.dari',local])assert.equal(readDariSource(root,path,'test').file,'reports/a.dari');

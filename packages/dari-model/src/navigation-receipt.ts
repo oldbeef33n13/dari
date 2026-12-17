@@ -62,7 +62,7 @@ export function renderRoutes(_args:unknown,value:
     lines.push('');
   }
   if(r.status==='search_incomplete')lines.push('达到搜索预算，路径搜索未完成。可缩小范围后重试。');
-  else if(!r.paths.length)lines.push('✗ 未找到满足约束的无环路径');
+  else if(!r.paths.length)lines.push('✗ 未找到满足约束的关系路径');
   else if(r.truncated)lines.push('路径超过返回上限，最多展示 20 条');
   return [{type:'text',text:lines.join('\n').trim()}];
 }

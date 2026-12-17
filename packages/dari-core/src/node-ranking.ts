@@ -35,10 +35,12 @@ export function lowerNodeRanking(query:Node,model:ModelCheckPort):Node {
  };
  const inputs=columnSet('rank_input_');
  const sources=new Map([...active].map(name=>[name,inputs]));
+ let groupedSource:string|undefined;
  function rewrite(v:Node):Node{
   if(v.k==='ref'&&v.path.length===2){
-   const set=sources.get(v.path[0]);
-   if(set)return set.add(v);
+   const source=v.path[0]==='out'?groupedSource:v.path[0];
+   const set=source&&sources.get(source);
+   if(set)return set.add({...v,path:[source,v.path[1]]});
   }
   if(v.k==='object')return {...v,fields:v.fields.map((f:Node)=>({...f,value:rewrite(f.value)}))};
   if(v.k==='call')return {...v,args:v.args.map(rewrite)};
@@ -111,9 +113,17 @@ export function lowerNodeRanking(query:Node,model:ModelCheckPort):Node {
    continue;
   }
   if(step.unionAlignment)throw new Fault('union_all! requires a proven aligned row after ranking',step.at);
-  if(step.name!=='filter'&&step.name!=='project')
-   throw new Fault('Expected a row projection before '+step.name+' after '+rank.name,step.at);
   const next=rewrite(step);
+  const key=step.args[0];
+  if(step.name==='group_by')groupedSource=undefined;
+  if(['group_by','top_per','wide_per','truncate_per'].includes(step.name)&&key?.k==='ref'&&key.path.length===1&&sources.has(key.path[0])){
+   const name=key.path[0];
+   if(step.name==='group_by')groupedSource=name;
+   const symbol=bindings.get(name)?.value.args[0].path[0];
+   const keys=datasetKeys(model.abstractDatasetUnions?.get(symbol))??findDataset(model,symbol)?.identityKeys;
+   if(!keys?.length)throw new Fault(step.name+' requires a published subject or identity. Specify key columns explicitly',key.at);
+   next.args[0]={...key,path:['out'],identityScope:keys.map(column=>sources.get(name)!.add({...key,path:[name,column]}).path[1])};
+  }
   if(step.name==='project'){
    projected=true;
    if(counted&&next.args[0]?.k==='object'){

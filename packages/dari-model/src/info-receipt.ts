@@ -6,7 +6,7 @@ import type {RenderBlock} from './host.ts';
 import type {readPoints} from './point-knowledge.ts';
 
 function dimensionLabel(dimension: GroupingDimension) {
-  return 'dimension '+dimension.name+' ['+dimension.keys.join(', ')+']';
+  return (dimension.temporal?'time_dimension ':'dimension ')+dimension.name+' ['+dimension.keys.join(', ')+']';
 }
 
 function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], heading:string):string[]|undefined {
@@ -46,9 +46,13 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
     for(const dimension of c.cast.dimensions)lines.push('attribute '+dimension.name+': '+dimension.type_name);
     for(const measure of c.cast.measures)lines.push('measure '+measure.name+': '+measure.type_name);
     if(c.memberList){
+      lines.push('AbstractDataset `'+c.type+'`');
+      if(c.memberList.identityKeys?.length)lines.push('完整身份 `'+c.memberList.identityKeys.join(' + ')+'`，每个身份一行。');
       lines.push('全量成员清单 `'+c.memberList.symbol+'`');
       lines.push('全量查询 `from_union!('+c.type+', '+c.memberList.symbol+')`');
       lines.push('成员 '+c.memberList.members.map((member:string)=>'`'+member+'`').join('、'));
+      const extra=c.cast.sources.filter((symbol:string)=>!c.memberList.members.includes(symbol));
+      if(extra.length)lines.push('另可显式选择的实现 '+extra.map((id:string)=>'`'+id+'`').join('、'));
       for(const scope of c.memberList.scopes??[])lines.push('指定范围 `from_union!('+c.type+', '+scope+')`');
       if(c.memberList.traits?.length)lines.push('可组合的能力 '+c.memberList.traits.map((name:string)=>'`'+name+'`').join('、'));
       lines.push('公共关系覆盖见 `'+c.memberList.symbol+'`');
@@ -214,6 +218,9 @@ ${manual.body}`);
           details.push('- Subset 子集 `'+(child.datasetSymbol??child.dataset)+'`'+
             (predicateShown?'':'，筛选条件为 '+predicateText(child.predicate)));
         }
+        if(facts.abstractDatasets?.length)details.push('- 所属抽象类型 '+facts.abstractDatasets.map((id:string)=>'`'+id+'`').join('、'));
+        if(facts.implements?.length)details.push('- 实现 Trait '+facts.implements.map((id:string)=>'`'+id+'`').join('、'));
+        if(facts.extension)details.push('- Extension 按完整身份一对一补充 '+facts.extension.fields.map((name:string)=>'`'+name+'`').join('、'));
         if(facts.abstractDatasetUnions?.length)
           details.push('- 所属 UnionSet '+facts.abstractDatasetUnions.map((id:string)=>'`'+id+'`').join('、'));
         for(const edge of facts.incomingUnionRelations??[]){
@@ -232,6 +239,7 @@ ${manual.body}`);
           (isDeepStrictEqual(grainKeys,identityKeys)?'源记录唯一键':keyList(identityKeys))+'。');
         if(facts.clock&&facts.kind==='Event')details.push('时间口径为事件发生时间。');
         const dimensions:readonly GroupingDimension[] = c.dimensions??[];
+        if(dimensions.some(d=>d.temporal))details.push('时间粒度与周期位置见 `ops::time_bucket`。');
         if(dimensions.length){
           details.push('', '### 分组维度', '');
           for(const dimension of dimensions){
@@ -241,7 +249,7 @@ ${manual.body}`);
               :dimension.nullable_keys.length?'，可空':'';
             details.push('- `'+dimensionLabel(dimension)+'`'+policy+
               (dimension.description?'。'+dimension.description:'')+
-              (identity&&domain?' 排除空值并保留完整键后，可用 `lookup_identity(rows.'+identity+', rows.'+domain+', "device_name")` 补设备名。':''));
+              (identity&&domain?' 排除空值并保留完整键后，可用 `lookup_identity(rows.'+identity+', rows.'+domain+', "label")` 补实体名称。':''));
           }
         }
 

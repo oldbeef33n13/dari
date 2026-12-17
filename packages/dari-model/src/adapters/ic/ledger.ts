@@ -1,6 +1,6 @@
 export const domains = new Map([
-  ['all', ['ic::DeviceBase::ALL', '六域设备']],
-  ['managed', ['ic::DeviceBase::MANAGED', '受管设备']],
+  ['all', ['ic::AbstractDevice::ALL', '六域设备']],
+  ['managed', ['ic::AbstractDevice::MANAGED', '受管设备']],
   ['network', ['network_device', '网络设备']],
   ['server', ['server_device', '服务器']],
   ['storage', ['storage_device', '存储设备']],

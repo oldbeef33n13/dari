@@ -1,4 +1,4 @@
 {
   "title": "Dari 数据分析",
-  "description": "通过 dari_vocab 对齐词汇，dari_kg_discover 模糊发现概念映射，dari_kg_routes/dari_kg_info 查询关系与定义。使用宿主文件工具编写 DARI，dari_check 检查，dari_submit 交付 Answer，dari_renew_context 更新取数上下文。使用 dari_kg_info 点读技术分册。"
+  "description": "通过 dari_vocab 对齐词汇，dari_kg_discover 模糊发现概念映射，dari_kg_routes/dari_kg_info 查询关系与定义。使用宿主文件工具编写 DARI，dari_check 检查，dari_submit 交付 Answer，dari_renew_context 更新取数上下文。使用 dari_kg_info 点读语法、算子、图表参考和 FAQ。"
 }

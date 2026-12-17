@@ -163,17 +163,21 @@ export function createDariTools(options:{nativeRoute?:NativeRoute;intentProvider
   const {settings}=entry;
   if(settings.requireRunApproval)return;
   const stamp=options.nativeRoute.plans?.has(session.id)?workspaceRevision(entry):undefined;
-  if(!incoming){
-   const matched=options.nativeRoute(session,settings.domain,stamp);
-   if(matched?.kind==='manual'&&requirement(exec))return;
+  const resolveRoute=(current:typeof session)=>{
+   const matched=options.nativeRoute!(current,settings.domain,stamp);
+   // A continuation may belong to a verified contract without a native frame.
+   if(matched?.kind==='confirm'&&matched.missingContext&&
+      options.intentProvider?.(current,settings.domain,settings.requestContract,settings.intentRevision,stamp)?.verify)return;
+   if(!incoming&&matched?.kind==='manual'&&requirement(exec))return;
    return matched;
-  }
+  };
+  if(!incoming)return resolveRoute(session);
   const seq=session.seq??session.snapshotEvents().length;
   const pending={seq,type:'user/message',data:incoming};
-  return options.nativeRoute({...session,id:session.id,seq:seq+1,
+  return resolveRoute({...session,id:session.id,seq:seq+1,
     eventAt:i=>i===seq?pending:session.eventAt?.(i)??session.snapshotEvents()[i],
     snapshotEvents:()=>[...session.snapshotEvents(),pending],append:()=>{throw Error('READ_ONLY');}
-  },settings.domain,stamp);
+  });
  }
  function requirement(exec:ToolExec){
   const session=exec.agent?.session;

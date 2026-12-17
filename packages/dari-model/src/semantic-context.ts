@@ -158,7 +158,8 @@ export function semanticPlanner(x:EditLexicon,binding:Binding){
     if(/\d[\s，,、]+\d/.test(text))return clarify();
     const prior=base??previous;
     const tokens=parse(edit);
-    if(!tokens||!prior)return clarify();
+    if(!prior)return {kind:'confirm',missingContext:true,question:'请确认要沿用的范围、分组、指标和变更条件。',choices:[]};
+    if(!tokens)return clarify();
     const ops=tokens.filter(t=>t.type!=='reuse');
     const types=ops.map(t=>t.type).join(' ');
     const {history,...present}=prior;

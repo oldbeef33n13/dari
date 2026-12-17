@@ -1,5 +1,5 @@
 import {readRelationPaths} from './relation-paths.ts';
-import type {UnionBranch,GroupingDimension} from "../../dari-core/src/model.ts";
+import type {UnionBranch,GroupingDimension,IdentityTarget,IdentityLift} from "../../dari-core/src/model.ts";
 import {readUnionSets} from './abstract-dataset-unions.ts';
 import {readBuildInformation} from './service-metadata.ts';
 import {readDisplayLabels,readPresentationCatalog} from './display-labels.ts';
@@ -17,7 +17,7 @@ import {primaryCodecs} from '@local/dari-core/codecs';
 import type {ModelDialect} from './dialect.ts';
 
 type WireMember={id:string;symbol:string;kind:'dimension'|'measure';logical:string;storage:string;nullable:boolean;observation?:boolean;sum_source?:string|null}&Partial<import("../../dari-core/src/model.ts").MemberCapabilities>;
-type WireDataset={id:string;symbol:string;row_type?:string|null;identity_keys?:string[]|null;grain_keys?:string[]|null;identity_attributes?:string[]|null;dimensions?:GroupingDimension[];members:WireMember[]};
+type WireDataset={id:string;symbol:string;row_type?:string|null;identity_keys?:string[]|null;grain_keys?:string[]|null;identity_attributes?:string[]|null;identity_targets?:IdentityTarget[];identity_lifts?:IdentityLift[];dimensions?:GroupingDimension[];members:WireMember[]};
 type Fragment={sql:string;bindings?:any[]|null};
 type Statement=Fragment&{prefix?:Fragment[]|null};
 type WireTemplate=Statement&{pivot_column_bound?:number|null;pivot_rank?:Statement|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;container:'table'|'option';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(ResultColumn&{logical:string})[];max_rows:number|null;key_columns?:string[]|null};
@@ -120,7 +120,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             members[m.symbol]={...(counts?{variantSourceCounts:Object.fromEntries(counts)}:{}),capabilities,...(m.observation?{observation:true}:{}),sumSource:m.sum_source??undefined,kind:m.kind,id:m.id,symbol:m.symbol,owner:item.id,type:m.nullable?{kind:'option',inner:type}:type};
         }
         if(Object.hasOwn(datasets,item.symbol))throw Error('Ambiguous published Dataset '+item.symbol);
-        datasets[item.symbol]={kind:'dataset',id:item.id,symbol:item.symbol,rowType:item.row_type??undefined,grainKeys:item.grain_keys??undefined,identityKeys:item.identity_keys??undefined,identityAttributes:item.identity_attributes??undefined,dimensions:item.dimensions,members};
+        datasets[item.symbol]={kind:'dataset',id:item.id,symbol:item.symbol,rowType:item.row_type??undefined,grainKeys:item.grain_keys??undefined,identityKeys:item.identity_keys??undefined,identityAttributes:item.identity_attributes??undefined,identityTargets:item.identity_targets,dimensions:item.dimensions,members};
     }
     const castTargets = new Map<string, NonNullable<ModelCheckPort['castTargets']> extends ReadonlyMap<string,infer Target> ? Target : never>();
     for(const {target,source,dimensions,measures} of contract.cast_targets??[]){
@@ -151,6 +151,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         },
         contractId:contract.contract_id,
         supportsLiteralFalse:contract.supports_literal_false===true,
+        identityLifts:contract.datasets.flatMap(dataset=>dataset.identity_lifts??[]),
         implementationId,
         datasets,types,castTargets,
         relations:Object.fromEntries(relations.filter(r=>!r.inherited_from).map(r=>[r.symbol,r])),

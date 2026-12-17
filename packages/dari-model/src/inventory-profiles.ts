@@ -132,7 +132,7 @@ function listing(a:Address){
     r |> order_by(asc(r.name),asc(r.id)) |> top(${limit})`,columns:['name','kind'],target:'site'
  };
  if(domain.endsWith('-devices'))return {
-  source:`let d=from_union!(ic::DeviceBase,ic::DeviceBase::ALL);${nodes}
+  source:`let d=from_union!(ic::AbstractDevice,ic::AbstractDevice::ALL);${nodes}
     let r=d ${join('d','DEVICE_BELONGS_TO_SITE','DEVICE_BELONGS_TO_TENANT')}
      |> project({id:d.device_id,name:d.name,kind:d.resource_kind,ip:d.ip,owner:${bySite?'s.site_id':'t.tenant_id'}});
     r |> order_by(asc(r.name),asc(r.id)) |> top(${limit})`,columns:['name','kind','ip'],target:'device'
@@ -191,8 +191,6 @@ const metrics={
   'id','ServerById','tenant_id','server_kpi_ts_raw','server_cpu_sample','server_memory_sample'],
  Storage:['StorageDeviceKpi::SOURCE','StorageDevice::SOURCE','STORAGE_DEVICE_HAS_KPI',
   'id','StorageById','tenant_id','ts','cpu_usage','memory_usage'],
- FcSwitch:['StorageDeviceKpi::SOURCE','FcSwitch::SOURCE','FC_SWITCH_HAS_STORAGE_DEVICE_KPI',
-  'id','FcSwitchById','tenant_id','ts','cpu_usage','memory_usage'],
  PonElement:['PonDeviceKpi::SOURCE','PonDevice::SOURCE','PON_DEVICE_HAS_KPI',
   'id','PonElementById','tenant_id','ts','cpu_usage','mem_usage']
 } as const;
@@ -201,17 +199,13 @@ function performance(backend:Backend,a:Address,prepare:boolean,display:Display):
  const [dataset,device,relation,identity,ctor,tenant,time,cpu,memory]=metrics[a.kind as keyof typeof metrics];
  const storage=dataset==='StorageDeviceKpi::SOURCE';
  const reversed=storage||dataset==='PonDeviceKpi::SOURCE';
- const other=storage?metrics[a.kind==='Storage'?'FcSwitch':'Storage']:undefined;
  const owner=device==='NetworkDevice::SOURCE'?'device_tenant_id':'tenant_id';
  const size=12;
  const body=`let k=from(ic::${dataset});let d=from(ic::${device});
-   ${other?'let alt=from(ic::'+other[1]+');':''}
    let r=k |> connect(deny_none(ic::${relation}),${reversed?'d,k':'k,d'})
-    ${other?'|> connect(allow_none(ic::'+other[2]+'),alt,k)':''}
-    |> project({id:d.${identity},org:k.${tenant},owner:d.${owner},${other?'other:alt.tenant_id,':''}at:k.${time},cpu:k.${cpu},mem:k.${memory}});
+    |> project({id:d.${identity},org:k.${tenant},owner:d.${owner},at:k.${time},cpu:k.${cpu},mem:k.${memory}});
    r |> filter(r.id == ic::${ctor}(${quote(a.id)}))
     |> filter(${storage?'(r.org == r.owner) |> unwrap_or(False)':`r.org == ic::TenantId(${quote(a.tenant)})`})
-    ${other?'|> filter((r.org != r.other) |> unwrap_or(True))':''}
     |> order_by(desc(r.at)) |> top(${size+1})`;
  const result=read(backend,body,['at','cpu','mem'],prepare,display,a.offset);
  if(!result)return;

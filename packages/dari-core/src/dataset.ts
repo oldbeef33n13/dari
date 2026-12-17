@@ -20,7 +20,7 @@ export function datasetKeys(union:UnionSet|undefined){
 
 // Internal projections must retain the evidence needed by later consumers.
 // A reference or observation subject supplies match columns, never uniqueness.
-export function evidenceMembers(dataset?:DatasetSymbol,union?:UnionSet){
+export function evidenceMembers(dataset?:DatasetSymbol,union?:UnionSet,includeTargets=true){
  const members=new Set([
   ...dataset?.identityKeys??[],
   ...union?.identityKeys??[],
@@ -32,6 +32,10 @@ export function evidenceMembers(dataset?:DatasetSymbol,union?:UnionSet){
    members.add(dimension.lookup_domain);
    members.add(dimension.lookup_identity);
   }
+ }
+ if(includeTargets)for(const target of dataset?.identityTargets??[]){
+  const member=dataset?.members[target.member];
+  if(member?.kind==='dimension'&&member.capabilities?.projectable!==false)members.add(target.member);
  }
  return members;
 }
@@ -50,9 +54,10 @@ export function inferDataset(input:Dataset,operation:Node):Dataset {
  if(input.counts&&!['project','order_by','into_opt','lookup_identity','pivot'].includes(name)){
   if(input.counts==='partition'&&['top','truncate'].includes(name))return input;
   const alternative=input.counts==='page'?'top':'top_per';
-  throw new Fault('Use '+alternative+' when changing the selected rows',operation.at,{
+  throw new Fault('截取后不能执行 '+name+'，该操作可能改变计数对应的行集',operation.at,{
    code:'remote-ranked-filter',end:operation.end,
-   reason:'截取计数描述已选页面。后续操作可能改变计数对应的行集。'
+   reason:'截取计数对应当前页面。',
+   suggestion:'若需要全量输入，将截取移到最终展示分支。仅对入选行继续计算时用 '+alternative+'。见 faq::INTERMEDIATE_QUERY。'
   });
  }
  switch(name){
@@ -67,7 +72,8 @@ export function inferDataset(input:Dataset,operation:Node):Dataset {
    return {...input,columns:new Set([...input.columns,label.value])};
   }
   case 'connect':case 'group_by':return {...input,alignedType:undefined};
-  case 'cast_as':return columnDataset;
+  case 'cast_as':case 'wide_per':return columnDataset;
+  case 'count_distinct':return {...columnDataset,columns:new Set(['count'])};
   case 'truncate':return {...input,counts:'page'};
   case 'truncate_per':return {...input,counts:'partition'};
   case 'pivot':return {...input,container:'pivot'};

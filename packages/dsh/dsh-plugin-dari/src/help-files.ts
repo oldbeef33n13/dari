@@ -1,24 +1,29 @@
 import {ENABLE_KNOWLEDGE_SEARCH} from '@local/dari-model';
-import {figureEntries, operatorGroups} from './help-entries.ts';
-import search from './help/search.md';
+import {operatorGroups} from './help-entries.ts';
+import {figureEntries} from './figure-entries.ts';
 import workflow from './help/workflow.md';
-import dari from './help/dari.md';
+import guide from './help/dari.md';
 import rules from './help/rules.md';
-import grouping from './help/remote-grouping.md';
-import identity from './help/remote-identity.md';
-import relations from './help/remote-relations.md';
-import results from './help/remote-results.md';
-import binding from './help/let-binding.md';
-import workWithNone from './help/work-with-none.md';
-import dataset from './help/dataset.md';
-import unionSet from './help/union-set.md';
-import remoteTime from './help/remote-time.md';
-import time from './help/time.md';
-import nullBounds from './help/dari-null-bounds.md';
+import search from './help/search.md';
+import binding from './help/let.md';
+import alias from './help/as.md';
+import query from './help/query-remote.md';
 import components from './help/figures-components.md';
-import series from './help/figures-series.md';
 import formats from './help/figures-formats.md';
 import delivery from './help/delivery.md';
+import faqComparePeriods from './help/faq/compare-periods.md';
+import faqDeduplicate from './help/faq/deduplicate.md';
+import faqFilterByAggregate from './help/faq/filter-by-aggregate.md';
+import faqGroupByEntity from './help/faq/group-by-entity.md';
+import faqIntermediateQuery from './help/faq/intermediate-query.md';
+import faqJoinAfterProject from './help/faq/join-after-project.md';
+import faqKeepZero from './help/faq/keep-zero.md';
+import faqLatestPerEntity from './help/faq/latest-per-entity.md';
+import faqMultiSeries from './help/faq/multi-series.md';
+import faqNullPredicate from './help/faq/null-predicate.md';
+import faqPeriodPosition from './help/faq/period-position.md';
+import faqRankThenQuery from './help/faq/rank-then-query.md';
+import faqTimeRange from './help/faq/time-range.md';
 
 export interface Manual {
   id: string;
@@ -26,84 +31,97 @@ export interface Manual {
   body: string;
 }
 
+const syntax = {
+  'syntax::let': binding,
+  'syntax::as!': alias,
+  'syntax::query_remote!': query,
+  'syntax::tree!': delivery,
+  'syntax::spec': components,
+  'syntax::formats': formats,
+};
+
+const questions = {
+  'faq::COMPARE_PERIODS': faqComparePeriods,
+  'faq::DEDUPLICATE': faqDeduplicate,
+  'faq::FILTER_BY_AGGREGATE': faqFilterByAggregate,
+  'faq::GROUP_BY_ENTITY': faqGroupByEntity,
+  'faq::INTERMEDIATE_QUERY': faqIntermediateQuery,
+  'faq::JOIN_AFTER_PROJECT': faqJoinAfterProject,
+  'faq::KEEP_ZERO': faqKeepZero,
+  'faq::LATEST_PER_ENTITY': faqLatestPerEntity,
+  'faq::MULTI_SERIES': faqMultiSeries,
+  'faq::NULL_PREDICATE': faqNullPredicate,
+  'faq::PERIOD_POSITION': faqPeriodPosition,
+  'faq::RANK_THEN_QUERY': faqRankThenQuery,
+  'faq::TIME_RANGE': faqTimeRange,
+};
+
 export function isManualId(id: string): boolean {
-  return /^(help::|ops::|figures::|help\/)/.test(id);
+  return /^(?:(?:help|syntax|ops|figures|faq)::|help\/)/.test(id);
 }
 
+// Old conversations can still request a previous ID without publishing a second catalog.
+const redirects = new Map([
+  ['help::REMOTE_UNION', 'ops::from_union!'], ['help::UNIONSET', 'ops::from_union!'],
+  ['help::DATASET', 'ops::from'], ['help::LET_BINDING', 'syntax::let'],
+  ['help::REMOTE_GROUPING', 'ops::group_by'], ['help::REMOTE_IDENTITY', 'faq::GROUP_BY_ENTITY'],
+  ['help::REMOTE_RELATIONS', 'ops::connect'], ['help::REMOTE_RESULTS', 'ops::project'],
+  ['help::REMOTE_TIME', 'faq::COMPARE_PERIODS'], ['help::TIME', 'faq::TIME_RANGE'],
+  ['help::TIME_DIMENSION', 'ops::time_bucket'], ['help::NULL_BOUNDS', 'syntax::query_remote!'],
+  ['help::WORK_WITH_NONE', 'faq::NULL_PREDICATE'], ['help::DELIVERY', 'syntax::tree!'],
+  ['help::FIGURES_COMPONENTS', 'syntax::spec'], ['help::FIGURES_FORMATS', 'syntax::formats'],
+  ['help::FIGURES_SERIES', 'faq::MULTI_SERIES'], ['ops::as!', 'syntax::as!'],
+  ['ops::context!', 'syntax::context!'],
+]);
+
 export function canonicalManualId(id: string): string {
-  if (id === 'help::REMOTE_UNION' || id === 'help/remote-union') return 'help::UNIONSET';
-  if (id.startsWith('help/operators/')) return 'ops::' + id.slice('help/operators/'.length);
+  if (id.startsWith('help/operators/')) id = 'ops::' + id.slice('help/operators/'.length);
   if (/^help\/figures\/[A-Z]/.test(id)) return 'figures::' + id.slice('help/figures/'.length);
   if (/^help\/[a-z]+(?:[/-][a-z]+)*$/.test(id)) {
-    return 'help::' + id.slice('help/'.length).toUpperCase().replace(/[/-]/g, '_');
+    id = 'help::' + id.slice('help/'.length).toUpperCase().replace(/[/-]/g, '_');
   }
-  return id;
+  return redirects.get(id) ?? id;
 }
 
 export function createManuals(): ReadonlyMap<string, Manual> {
+  const manuals = new Map<string, Manual>();
+  function add(id: string, title: string, body: string) {
+    if (manuals.has(id)) throw new Error(`重复的手册条目 ${id}`);
+    manuals.set(id, {id, title, body});
+  }
   const files = {
     'help::RULES': rules,
     'help::WORK_METHODS': workflow,
-    'help::LET_BINDING': binding,
-    'help::WORK_WITH_NONE': workWithNone,
-    'help::DATASET': dataset,
-    'help::UNIONSET': unionSet,
-    'help::REMOTE_GROUPING': grouping,
-    'help::REMOTE_IDENTITY': identity,
-    'help::REMOTE_RELATIONS': relations,
-    'help::REMOTE_RESULTS': results,
-    'help::REMOTE_TIME': remoteTime,
-    'help::TIME': time,
-    'help::NULL_BOUNDS': nullBounds,
-    'help::FIGURES_COMPONENTS': components,
-    'help::FIGURES_SERIES': series,
-    'help::FIGURES_FORMATS': formats,
-    'help::DELIVERY': delivery,
+    ...syntax,
+    ...questions,
     ...(ENABLE_KNOWLEDGE_SEARCH ? {'help::SEARCH': search} : {}),
   };
-  const manuals = new Map(Object.entries(files).map(([id, text]) => {
+  for (const [id, text] of Object.entries(files)) {
     const [heading, ...lines] = text.trim().split('\n');
     const body = lines.map(line => line.replace(/^(#{2,5})(?= )/, '$1#')).join('\n').trim();
-    return [id, {id, title: heading.replace(/^# /, ''), body}];
-  }));
-  const groups = operatorGroups;
-  const operators = groups.map(({title, entries}) =>
-    '- ' + title + ' · `ops::{' + entries.map(([name]) => name).join(', ') + '}`');
-  manuals.set('help::OPERATORS', {
-    id: 'help::OPERATORS', title: '算子清单',
-    body: ['按名称点读 `ops::<算子名>`，例如 `ops::pivot`。', '', ...operators].join('\n'),
-  });
-  for (const group of groups) {
-    for (const [name, body, chapter = group.chapter] of group.entries) {
-      const id = 'ops::' + name;
-      manuals.set(id, {id, title: name, body: body + '\n\n详见 `help::' + chapter + '`。'});
-    }
+    add(id, heading.trim().replace(/^# /, ''), body);
   }
-  manuals.set('help::FIGURES', {
-    id: 'help::FIGURES', title: '图表清单',
-    body: ['按组件名点读 `figures::<组件名>`，例如 `figures::LineChart`。', '',
-      '`figures::{' + Object.keys(figureEntries).join(', ') + '}`'].join('\n'),
+  add('syntax::context!', '查询上下文', '`data ctx = context! { now: Context::Now, tz: Context::ClientTz };` 固定同次查询快照。字段名可自定，按需声明。Now 为 EpochMillis，ClientTz 为 TimeZone，缺失或无效时报错。');
+  add('syntax::do', '标量表达式块', '`data end_at = do { let t = ctx.now; to_datetime_utc(t) };` 在块内按顺序绑定局部值，最后一个表达式给出结果。');
+  const groups = Object.entries(operatorGroups).map(([title, entries]) => {
+    for (const [name, body] of Object.entries(entries)) add('ops::' + name, name, body);
+    return '- ' + title + ' · `ops::{' + Object.keys(entries).join(', ') + '}`';
   });
-  for (const [name, body] of Object.entries(figureEntries)) {
-    const id = 'figures::' + name;
-    manuals.set(id, {id, title: name, body: body + '\n\n详见 `help::FIGURES_COMPONENTS`。'});
-  }
+  add('help::OPERATORS', '算子清单', groups.join('\n'));
+  for (const [name, body] of Object.entries(figureEntries)) add('figures::' + name, name, body);
+  add('help::FIGURES', '图表清单', '`figures::{' + Object.keys(figureEntries).join(', ') + '}`');
   return manuals;
 }
 
 export function createSkillContent(manuals: ReadonlyMap<string, Manual>): string {
-  const catalog = [
-    '## 按需查阅',
-    '',
-    '用 `dari_kg_info({ids: [...]})` 点读所需分册，可在同一次调用中加入模型符号。清单用花括号分组，调用时逐项传完整 ID。',
-    '关系查询使用 `query_remote!`。顶层标量和时间计算可直接在分析稿中表达。',
-    '',
-    '`help::{' + [...manuals.keys()].filter(id => id.startsWith('help::'))
-      .map(id => id.slice('help::'.length)).join(', ') + '}`',
-  ].join('\n');
-  const lists = ['help::OPERATORS', 'help::FIGURES'].map(id => {
-    const {title, body} = manuals.get(id)!;
-    return '## ' + title + '\n\n`' + id + '`\n\n' + body;
-  });
-  return [workflow, dari, ...lists, rules, catalog].map(section => section.trim()).join('\n\n');
+  const entries = [...manuals.values()];
+  const syntaxNames = entries.filter(m => m.id.startsWith('syntax::')).map(m => m.id.slice(8));
+  const faq = entries.filter(m => m.id.startsWith('faq::')).map(m => '- ' + m.title + ' `' + m.id + '`');
+  return [workflow.trim(), guide.trim(), '# 单点参考',
+    '用 `dari_kg_info({ids: ["ops::connect", "faq::KEEP_ZERO"]})` 点读，可与模型符号同查。花括号仅用于目录，调用时传完整 ID。',
+    '`syntax::{' + syntaxNames.join(', ') + '}`',
+    '## 算子清单', manuals.get('help::OPERATORS')!.body,
+    '## 图表清单', manuals.get('help::FIGURES')!.body,
+    '# 常见问题', faq.join('\n'), rules.trim(),
+  ].join('\n\n');
 }

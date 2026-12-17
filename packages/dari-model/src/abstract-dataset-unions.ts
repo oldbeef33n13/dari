@@ -17,11 +17,11 @@ export function readUnionSets(value:unknown,hasDataset:(id:string)=>boolean):Map
     const datasets=[...new Set<string>(declaration.datasets)];
     let members:UnionSet['members'];
     if(declaration.members!==undefined){
-      if(!declaration.rowType||!Array.isArray(declaration.members)||declaration.members.length!==datasets.length)
+      if(!declaration.rowType||!Array.isArray(declaration.members)||declaration.members.length<datasets.length)
         throw Error('Invalid abstract dataset union members');
       const seen=new Set<string>();
       members=declaration.members.map(member=>{
-        if(!isRecord(member)||typeof member.dataset!=='string'||!datasets.includes(member.dataset)||seen.has(member.dataset)||
+        if(!isRecord(member)||typeof member.dataset!=='string'||!hasDataset(member.dataset)||seen.has(member.dataset)||
            !Array.isArray(member.fields)||member.fields.some(field=>!Array.isArray(field)||field.length!==2||
              typeof field[0]!=='string'||!field[0]||typeof field[1]!=='string')||
            new Set(member.fields.map(field=>field[0])).size!==member.fields.length)
@@ -65,6 +65,8 @@ export function readUnionSets(value:unknown,hasDataset:(id:string)=>boolean):Map
         };
       });
     }
+    if(members&&datasets.some(id=>!members.some(member=>member.dataset===id)))
+      throw Error('Missing implementation for a named union member');
     const identityKeys=declaration.identityKeys??[];
     const subjectKeys=declaration.subjectKeys??[];
     const subjectAttributes=declaration.subjectAttributes??[];
@@ -87,7 +89,7 @@ export function readUnionSets(value:unknown,hasDataset:(id:string)=>boolean):Map
         symbols.add(relation.symbol);
         const seen=new Set<string>();
         const mappings=relation.members.map(mapping=>{
-          if(!isRecord(mapping)||typeof mapping.dataset!=='string'||!datasets.includes(mapping.dataset)||seen.has(mapping.dataset)||
+          if(!isRecord(mapping)||typeof mapping.dataset!=='string'||!members?.some(member=>member.dataset===mapping.dataset)||seen.has(mapping.dataset)||
              (mapping.absent===true?(mapping.relation!=null||(mapping.reversed!==undefined&&mapping.reversed!==false)):
                (mapping.absent!=null||typeof mapping.relation!=='string'||!mapping.relation||
                 (mapping.reversed!==undefined&&typeof mapping.reversed!=='boolean'))))

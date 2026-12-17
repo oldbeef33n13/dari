@@ -5,7 +5,7 @@ import {DeliveredPlans,type Frame} from './semantic-context.ts';
 import {requests} from './intent-integrity.ts';
 
 export type Decision =
-  | {kind:'confirm'; question:string; choices:string[]; accepts?:(value:string)=>boolean}
+  | {kind:'confirm'; missingContext?:boolean; question:string; choices:string[]; accepts?:(value:string)=>boolean}
   | {kind:'query'; frame?:Frame; rollup?:import('./distribution.ts').Rollup; semantic?:import('./query-plan.ts').SemanticQueryPlan; contract?:import('./semantic-proof.ts').QueryContract; capability:string; source:string; authorize?:(exec:ToolExec)=>Promise<void>}
   | {kind:'plan'; frame?:Frame; discovery?:import('./metric-discovery.ts').Discovery; ranking?:import('./ranked-metrics.ts').Ranking; capability:string; scope:string; bind:(exec:ToolExec)=>Promise<Record<string,string|number>>}
   | {kind:'manual'; reason:string;proofRequired?:boolean;nativeMiss?:boolean; proposal?:Proposal; request?:string};

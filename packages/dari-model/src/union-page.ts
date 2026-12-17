@@ -9,7 +9,7 @@ function nominal(t:Type|undefined,name:string){
  return t?.kind==='nominal'&&t.inner?.name==='String'&&(t.displayName??t.name)===name;
 }
 
-// DeviceBase::ALL and ::MANAGED identify devices by resource_kind and device_id.
+// AbstractDevice::ALL and ::MANAGED identify devices by resource_kind and device_id.
 // Keep the caller's ordering as the primary sort. A shared IP, label or enum
 // cannot identify a device. The added key must pass the model's normal checker.
 export function unionPageIntent(binding:Binding,count:number,snapshot=false):IntentType|undefined{
@@ -41,7 +41,7 @@ export function unionPageIntent(binding:Binding,count:number,snapshot=false):Int
   const identity=data.members[data.identityKeys[0]];
   if(!identity?.capabilities?.orderable||!identity.capabilities.projectable||identity.type.kind==='option')return;
   const cast=branch.steps.at(-2),project=branch.steps.at(-1);
-  if(cast?.kind!=='cast_as'||cast.target!=='ic::DeviceBase'||project?.kind!=='project'||
+  if(cast?.kind!=='cast_as'||cast.target!=='ic::AbstractDevice'||project?.kind!=='project'||
      project.value.kind!=='record'||branch.steps.slice(0,-2).some(step=>step.kind!=='filter'))return;
   const columns=project.value.fields;
   if(Object.keys(columns).length!==names.length||names.some(name=>columns[name]?.kind!=='output'))return;

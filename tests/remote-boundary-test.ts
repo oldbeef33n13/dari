@@ -194,3 +194,26 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
  locations(`let a=from(demo::Device); let rows=a |> project({id:a.id});
   rows |> order_by(asc(rows.id)) |> truncate(3) |> project({x:count(),y:avg(rows.id)})`,['count()','avg(rows.id)']);
 }
+
+{
+ const f=fixture([]);
+ const element:Type={kind:'schema',fields:{score:scalar('Int')}};
+ f.model.check_type=(intent,encoded)=>{
+  assert.equal(intent.source.kind,'regroup');
+  if(intent.source.kind!=='regroup')assert.fail('Expected a selected input relation');
+  assert.deepEqual(intent.source.inputs[0].steps.map(step=>step.kind),['project','order_by','take']);
+  assert.deepEqual(intent.steps.map(step=>step.kind),['project','project']);
+  const projection=intent.steps[0];
+  assert(projection.kind==='project'&&projection.value.kind==='record');
+  assert.equal(projection.value.fields.incremented.kind,'binary');
+  return {element,maxRows:2,container:'table',receipt:proofTarget(intent,f.model.contractId,encoded),plan:{}};
+ };
+ const source=`data result=query_remote! {
+  let a=from(demo::Device);
+  let rows=a |> project({id:a.id,n:a.n});
+  let selected=rows |> order_by(asc(rows.id)) |> top(2);
+  let computed=selected |> project({incremented:selected.n+1});
+  computed |> project({score:computed.incremented})
+ };`+answer('Table(data=result)');
+ assert.equal(check(source,f.model).bindings.get('result')?.result?.maxRows,2);
+}

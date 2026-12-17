@@ -15,6 +15,8 @@ try{
  assert.equal(show(plain.bindings.get('result')!.type),show(sugar.bindings.get('result')!.type));
  assert.deepEqual(resolve(plain).values.result,resolve(sugar).values.result);
  assert.deepEqual(resolve(plain).values.result,[{name:'Beta',cpu:20}]);
+ const sameNode=remote('let r=from(demo::DeviceKpi).as!(r);r |> project({name:r.name,cpu:r.cpu_usage}) |> order_by(desc(r.cpu_usage)) |> top(2)');
+ assert(!sameNode.warnings.some(d=>d.code==='let-alias-shadow'));
  const remoteWarning=remote('let r=from(demo::DeviceKpi).as!(r) |> filter(r.cpu_usage>10.0);r |> project({name:r.name,cpu:r.cpu_usage}) |> order_by(desc(r.cpu_usage)) |> top(2)');
  assert.equal(remoteWarning.warnings.filter(d=>d.code==='let-alias-shadow').length,1);
  const remoteRecommended=remote('let rows=from(demo::DeviceKpi).as!(r) |> filter(r.cpu_usage>10.0);rows |> project({name:r.name,cpu:r.cpu_usage}) |> order_by(desc(r.cpu_usage)) |> top(2)');

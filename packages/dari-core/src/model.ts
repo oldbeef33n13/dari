@@ -1,3 +1,5 @@
+import {isCalendarPart} from './calendar.ts';
+export type BucketUnit='Year'|'Quarter'|'Month'|'Week'|'Day'|'Hour'|'Raw'|'HourOfDay'|'DayOfWeek'|'MonthOfYear';
 import type {SqlRow} from './database.ts';
 import type {Type} from './compiler.ts';
 import {canonicalIntent,type InputOrigin,type SourceEvidence} from './source.ts';
@@ -9,6 +11,7 @@ export type ValueCodec={variantLabels?:Readonly<Record<string,string>>;variants?
 
 // Exported identities are static model symbols, never runtime String parameters.
 export type GroupingDimension = {
+    temporal?:boolean;
     name:string;
     keys:readonly string[];
     nullable_keys:readonly string[];
@@ -16,8 +19,10 @@ export type GroupingDimension = {
     lookup_identity?:string|null;
     lookup_domain?:string|null;
 };
+export type IdentityTarget = {member:string;logical:string;role:'record'|'subject'|'reference'};
+export type IdentityLift = {concrete:string;abstract_type:string};
 export type DatasetSymbol = {
-    kind:'dataset'; id:string; symbol:string; rowType?:string; dimensions?:readonly GroupingDimension[]; grainKeys?:readonly string[]; identityKeys?:readonly string[]; identityAttributes?:readonly string[]; members:Record<string,MemberSymbol>;
+    kind:'dataset'; id:string; symbol:string; rowType?:string; dimensions?:readonly GroupingDimension[]; grainKeys?:readonly string[]; identityKeys?:readonly string[]; identityAttributes?:readonly string[]; identityTargets?:readonly IdentityTarget[]; members:Record<string,MemberSymbol>;
 };
 export type MemberCapabilities = {projectable:boolean;groupable:boolean;filters:readonly string[];orderable:boolean};
 export type MemberSymbol = {
@@ -35,11 +40,11 @@ export type QueryExprType =
     {kind:'cast_null';dataset:string;member:string} |
     {kind:'subnet';value:QueryExprType;cidr:string;negate:boolean} |
     {kind:'mapped_comparison';node:number;member:MemberSymbol;logical:string;value:string;op:'Eq'|'Ne'} |
-    {kind:'projected_bucket';value:QueryExprType;unit:string;timeZone?:QueryExprType} |
+    {kind:'projected_bucket';value:QueryExprType;unit:BucketUnit;timeZone?:QueryExprType} |
     {kind:'fixed_bucket';value:QueryExprType;origin:QueryExprType;width:number;count:number} |
-    {kind:'calendar_bucket';node:number;member:MemberSymbol;conversion?:true;unit:'Year'|'Quarter'|'Month'|'Week'|'Day';timeZone:QueryExprType} |
+    {kind:'calendar_bucket';node:number;member:MemberSymbol;conversion?:true;unit:BucketUnit;timeZone:QueryExprType} |
     {kind:'to_datetime_utc';node:number;member:MemberSymbol} |
-    {kind:'utc_bucket';node:number;member:MemberSymbol;conversion?:true;unit:'Year'|'Quarter'|'Month'|'Week'|'Day'} |
+    {kind:'utc_bucket';node:number;member:MemberSymbol;conversion?:true;unit:BucketUnit} |
     {kind:'output';name:string} |
     {kind:'record';fields:Record<string,QueryExprType>} |
     {kind:'call';name:string;args:QueryExprType[]} |
@@ -113,6 +118,7 @@ export type ModelCheckPort = {
     implementationId:string;
     types?:Record<string,Type>;
     supportsLiteralFalse?:boolean;
+    identityLifts?:readonly IdentityLift[];
     castTargets?:ReadonlyMap<string, {
         sources:string[];
         dimensions:{name:string;type_name:string}[];
@@ -185,7 +191,13 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'mapped_comparison':return {kind:e.kind,value:expression({kind:'member',node:e.node,member:e.member}),logical:e.logical,member:e.value,op:e.op};
                 case 'calendar_bucket':return {kind:e.kind,value:expression({kind:e.conversion?'to_datetime_utc':'member',node:e.node,member:e.member}),unit:e.unit,timeZone:expression(e.timeZone)};
                 case 'to_datetime_utc':return {kind:e.kind,value:expression({kind:'member',node:e.node,member:e.member})};
-                case 'projected_bucket':return {kind:e.timeZone?'calendar_bucket':'utc_bucket',value:expression(e.value),unit:e.unit,...(e.timeZone?{timeZone:expression(e.timeZone)}:{})};
+                case 'projected_bucket':{
+                    const value=expression(e.value);
+                    if(e.unit==='Raw')return {kind:'call',name:'to_datetime_utc',args:[value]};
+                    const zone=e.timeZone?{timeZone:expression(e.timeZone)}:{};
+                    if(isCalendarPart(e.unit))return {kind:'calendar_part',value,unit:e.unit,timeZone:zone.timeZone??null};
+                    return {kind:e.timeZone?'calendar_bucket':'utc_bucket',value,unit:e.unit,...zone};
+                }
                 case 'fixed_bucket':return {...e,value:expression(e.value),origin:expression(e.origin)};
                 case 'utc_bucket':return {kind:e.kind,value:expression({kind:e.conversion?'to_datetime_utc':'member',node:e.node,member:e.member}),unit:e.unit};
                 case 'output':return {kind:e.kind,name:e.name};

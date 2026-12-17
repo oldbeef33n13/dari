@@ -1,7 +1,7 @@
 data rows = query_remote! {
     let a = from(ic::NetworkDevice::SOURCE);
     let b = from(ic::NetworkDevice::SOURCE);
-    let both = union_all!(ic::DeviceBase, [a, b]);
+    let both = union_all!(ic::AbstractDevice, [a, b]);
     let projected = both |> project({id:both.device_id, Name:both.name});
     projected |> order_by(asc(projected.Name), asc(projected.id)) |> top(20)
 };

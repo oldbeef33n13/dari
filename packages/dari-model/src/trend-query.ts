@@ -71,7 +71,13 @@ function grouped(q:IntentType,hour:boolean,size:number):IntentType{
   }
   return {...step,value:{...step.value,fields}};
  });
- return {...q,source:{kind:'regroup',inputs:[{...leaf,steps}]},steps:q.steps.map(s=>s.kind==='take'?{...s,count:size}:s)};
+ return {...q,source:{kind:'regroup',inputs:[{...leaf,steps}]},steps:q.steps.map(s=>{
+  if(s.kind==='take')return {...s,count:size};
+  if(!hour||s.kind!=='group_by'||s.value.kind!=='record')return s;
+  const fields=Object.fromEntries(Object.entries(s.value.fields).map(([key,e])=>
+    [key,e.kind==='projected_bucket'&&e.unit==='Day'?e.value:e]));
+  return {...s,value:{...s.value,fields}};
+ })};
 }
 
 type Measure={key:string;count:string;multiplier:number};

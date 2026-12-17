@@ -388,7 +388,11 @@ function proveContributors(backend:Backend, plan:Plan, detail:string, columns:st
   try {
     const result = check(detail,backend.checker,backend.options).bindings.get('rows')?.result;
     const keys = ['site',...(dimension?[dimension]:[]),...plan.identity.map((_,i)=>'key'+i)];
-    if (result?.maxRows!==pageSize || !provesGrain(result,keys,keys.slice(dimension?2:1))) {
+    // The compiler may prove the globally unique device ID alone.
+    // Still require every projected key, including the domain for navigation.
+    const identity=keys.slice(dimension?2:1);
+    if (result?.maxRows!==pageSize || !(provesGrain(result,keys,identity) ||
+        (union && provesGrain(result,keys,identity.slice(1))))) {
       return;
     }
     const actions:Action[]=[];
