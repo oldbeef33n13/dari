@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "metrics": [
+    {"id":"m_offline","label":"离线数","op":"members","args":["Offline"]},
+    {"id":"m_offline_rate","label":"离线率","op":"ratio","args":["m_offline","total"]},
+    {"id":"m_clear","label":"无告警数","op":"difference","args":["total","alarm"]},
+    {"id":"m_clear_rate","label":"无告警率","op":"ratio","args":["m_clear","total"]}
+  ]
+}

@@ -1,3 +1,7 @@
+import {knowledgePreviewEnabled,withPreview} from './knowledge-preview.ts';
+import {progressive} from './context-page.ts';
+import {installBudget} from './inference-budget.ts';
+import {randomUUID} from 'node:crypto';
 export {installWebDelivery} from "./web-delivery.ts";
 import {installReleasedHost} from './released-host.ts';
 // Workspace-scoped ontology: domain summary, fixed knowledge cards and DARI analysis.
@@ -14,7 +18,8 @@ export { renderMarkdown } from '@local/dari-model';
 
 import { parentPort, workerData } from 'node:worker_threads';
 import { DatabaseSync } from 'node:sqlite';
-import { groupedCapability, validatedGroupExecutor, readContributors, resolveTopologyContext,checkedDetail,readMean,runRelated } from '@local/dari-model';
+import { withRollup, groupedCapability, validatedGroupExecutor, readContributors, resolveTopologyContext,checkedDetail,readMean,runRelated } from '@local/dari-model';
+import {guidance} from '@local/dari-model';
 import { createTenantTool } from './tenant-resolution.ts';
 import { createCapabilityTool } from './capability-tool.ts';
 import { createServiceHandler, runService } from '@local/dari/service';
@@ -36,6 +41,7 @@ import type { PluginConfig } from '@local/dari-model';
 export const inject = ['tools', 'systemPrompt'];
 
 export function apply(ctx: PluginContext, config: PluginConfig = {}): void {
+  const governed=installBudget(ctx);
   if(config.definitionAccess!==undefined){
     installReleasedHost(ctx,config.definitionAccess);
     return;
@@ -72,6 +78,33 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): void {
   if (objects && !config.dari?.uqlExecutor && !config.requireRunApproval) {
     definitions.push(createTenantTool(knowledge, config), objects.tool,
       createCapabilityTool(knowledge,config,definitions.capability,()=>ctx.get('approval'),()=>ctx.get('attachments')));
+    // DSH assembles its complete persona before persisting this turn's RPC.
+    // Preview the incoming message here. Tools re-read persisted events only.
+    ctx.on('agent/pre-step',async(payload,next)=>{
+      const decision=await next();
+      const session=payload.agent?.session;
+      if(!session||decision?.kind!=='enter'||payload.signal?.aborted)return decision;
+      const messages=decision.messages??payload.messages??[];
+      const incoming=messages.filter(m=>m.source?.kind==='user'&&m.source.rpcId);
+      if(governed&&messages.length===1&&messages[0].source?.kind==='push-to-user'){
+        const card=messages[0] as {id?:string;source?:{interaction?:{deliveryId?:string}}};
+        if(session.id&&card.id&&card.source?.interaction?.deliveryId===card.id&&definitions.takeNativeCard({agent:{session}},card.id))
+          governed.noteCard(session.id,card.id);
+        if(card.id&&card.source?.interaction?.deliveryId===card.id&&definitions.canFinish({agent:{session}},card.id))
+          return {...decision,[Symbol.for('dataseer.delivered.v1')]:card.id};
+      }
+      if(incoming.length!==1)return decision;
+      try{
+        const route=definitions.route({agent:{session}},incoming[0]);
+        if(!route)return decision;
+        const text=guidance(route);
+        const hint={role:'user',id:randomUUID(),source:{kind:'dari-route',form:'notice'},
+          content:[{type:'text',text:'<system-reminder>'+text+'</system-reminder>'}]};
+        if(governed&&route.receipts?.length&&session.id&&incoming[0].source?.rpcId)
+          governed.focus(session.id,incoming[0].source.rpcId,hint.id,route.receipts);
+        return {...decision,messages:[...messages,hint]};
+      }catch{return decision;}
+    });
     // No raw data, names or IDs in the system prompt. The tool must recheck
     // the current session and snapshot after a user follows up on a click.
     const dispose = ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
@@ -85,8 +118,10 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): void {
     });
     ctx.effect(() => dispose);
   }
-  for (const definition of guidedTools(definitions, knowledge, manuals, definitions.infoContracts)) {
-    const dispose = ctx.tools.register(definition);
+  const published=guidedTools(definitions, knowledge, manuals, definitions.infoContracts);
+  const preview=!!governed&&knowledgePreviewEnabled(process.env.DSH_DARI_KNOWLEDGE_PREVIEW);
+  for (const definition of preview?withPreview(published):published) {
+    const dispose = ctx.tools.register(governed?progressive(definition,preview):definition);
     if (typeof dispose === 'function') ctx.effect(() => dispose);
   }
 
@@ -122,7 +157,7 @@ if (parentPort && workerData?.dariModelWorker === true) {
   port.on('message', async ({id, request}) => {
     try {
       if (request.method === 'capability') {
-        port.postMessage({id, result: groupedCapability(integration, request.goal, request.onlinePolicy, request.businessPolicies, request.directory)});
+        port.postMessage({id, result: groupedCapability(integration, request.goal, request.onlinePolicy, request.businessPolicies, request.directory, request.ranking)});
         return;
       }
       if (request.method === 'checkDrill') {
@@ -176,7 +211,7 @@ if (parentPort && workerData?.dariExecutionWorker === true) {
         uql: await loadUqlExecutor(workerData.uqlExecutor, { model: request.model }),
       });
       try {
-        const scan = request.grouped && !request.related && request.method === 'resolve' ? validatedGroupExecutor(integration) : undefined;
+        const scan = request.grouped && !request.related && request.method === 'resolve' ? validatedGroupExecutor(integration,request.ranking) : undefined;
         const result = request.related ? runRelated(integration,request.source,request.context,request.related)
           : request.method==='meanDetail' ? readMean(integration,request.source,request.context,request.contributors)
           : request.method==='contributors' ? readContributors(integration,request.source,request.contributors)
@@ -184,10 +219,10 @@ if (parentPort && workerData?.dariExecutionWorker === true) {
           : request.profile ? navigationQuery(integration, request.profile, false, request, request.source)
           : request.table ? tableQuery(integration, request.source, request.table, request.page, false)
           : request.method === 'devices' ? deviceQuery(integration, request.source, request.selection, false)
-          : await createServiceHandler(scan ? {...integration, executor:scan.model} : integration, request.enableDrill ? line => {
+          : await createServiceHandler(request.rollup ? withRollup(integration,request.rollup) : scan ? {...integration, executor:scan.model} : integration, request.enableDrill ? line => {
               const plan = planDeviceDrill(line);
               return plan && { ...plan, range: dateRange(line), sourceAt: line.sourceAt, trend: planTrend(line, plan) };
-            } : undefined, request.enableDrill ? planTablePage : undefined,
+            } : undefined, request.enableDrill && !request.ranking && !request.rollup ? planTablePage : undefined,
             request.rebind ? rebindDates(request.rebind) : undefined, undefined,
             request.enableDrill ? snapshotProfiles : undefined)(request);
         await integration.close();

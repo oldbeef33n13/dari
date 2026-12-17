@@ -15,15 +15,18 @@ type Action={
 // IC publishes immutable model/database files by rename. Include SQLite sidecars so that
 // a new WAL transaction or a replacement during a query invalidates the old selection.
 export function snapshot(entry:WorkspaceEntry){
+ if(entry.settings.domain==='ic')return workspaceRevision(entry);
+}
+export function workspaceRevision(entry:WorkspaceEntry){
  const {dataFile,model,requireRunApproval,domain}=entry.settings;
- if(!dataFile||!model||requireRunApproval||domain!=='ic')return;
+ if(!dataFile||!model||requireRunApproval||!domain)return;
  try{
   const files=[dataFile,model,dataFile+'.json',dataFile+'-wal',dataFile+'-journal',entry.settings.workspaceFile??join(entry.root,'dari.json')];
   const revisions=files.map((path,i)=>{
    const info=i<2?statSync(path,{bigint:true}):statSync(path,{bigint:true,throwIfNoEntry:false});
    return info?[path,String(info.dev),String(info.ino),String(info.size),String(info.mtimeNs),String(info.ctimeNs)]:null;
   });
-  return JSON.stringify([entry.root,entry.modelHash,revisions,entry.settings.intentRevision]);
+  return JSON.stringify([entry.root,domain,entry.modelHash,revisions,entry.settings.intentRevision]);
  }catch{return;}
 }
 

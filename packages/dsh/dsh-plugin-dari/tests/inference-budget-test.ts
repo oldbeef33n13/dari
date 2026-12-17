@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {setTimeout as delay} from 'node:timers/promises';
+import {InferenceBudget,policy,stalled} from '../src/inference-budget.ts';
+const p=policy({batchId:'test',turn:10000,session:14000,batch:17000});
+for(const bad of [{},null,{...p,turn:-1},{...p,requests:0},{...p,extra:true}])assert.throws(()=>policy(bad));
+const dir=mkdtempSync(join(tmpdir(),'budget-'));
+try{
+ const a=new InferenceBudget(join(dir,'charges'),p),b=new InferenceBudget(join(dir,'charges'),p);
+ a.bind('root',1);a.bind('child',1,'root');b.bind('root',1);
+ const hold=a.reserve('child',3000,2000);
+ assert.throws(()=>b.reserve('root',2000,1000),/TURN_LIMIT/);
+ hold.finish(6500);hold.finish(1);
+ assert.throws(()=>a.reserve('root',2000,1000),/TURN_LIMIT/);
+ a.bind('root',2);
+ assert.throws(()=>a.reserve('child',500,1000),/UNBOUND/);
+ a.reserve('root',2000,1000).finish(4500);
+ a.bind('root',3);
+ assert.throws(()=>a.reserve('root',1000,1000),/SESSION_LIMIT/);
+ b.bind('another',1);
+ b.reserve('another',1000,1000).finish();
+ b.bind('third',1);
+ assert.throws(()=>b.reserve('third',1000,1000),/BATCH_LIMIT/);
+ a.db.close();b.db.close();
+}finally{rmSync(dir,{recursive:true,force:true});}
+const c=new InferenceBudget(':memory:',{...p,requests:1,timeoutMs:20});
+c.bind('s',1);
+const inFlight=c.reserve('s',500,1000);
+await delay(40);assert(inFlight.signal.aborted);inFlight.finish();
+c.bind('s',2);
+const v=c.reserve('s',500,1000);
+assert.throws(()=>v.observe(4000),/RESERVATION/);assert(v.signal.aborted);v.finish();
+c.bind('s',3);
+c.reserve('s',500,1000).finish(100);
+assert.throws(()=>c.reserve('s',500,1000),/REQUEST_LIMIT/);
+c.db.close();
+const evidence=(id:number,text:string,isError=false)=>[
+  {type:'tool/call',data:{name:'generic',callId:String(id)}},
+  {type:'tool/result',data:{message:{toolCallId:String(id),content:[{text}],isError}}}];
+assert.equal(stalled([1,2,3].flatMap(i=>evidence(i,'identical')),p),'REPEATED_RESULT');
+assert.equal(stalled([1,2,3].flatMap(i=>evidence(i,'failure'+i,true)),p),'TOOL_FAILURES');
+assert.equal(stalled([1,2,3].flatMap(i=>evidence(i,'new'+i)),p),undefined);
+assert.equal(stalled([...evidence(1,'a'),...evidence(2,'a'),{type:'turn/start'},...evidence(3,'a')],p),undefined);
+
+const distinct=[1,2,3].flatMap(i=>evidence(i,'empty').map(e=>e.type==='tool/call'?
+  {...e,data:{...e.data,arguments:{page:i}}}:e));
+assert.equal(stalled(distinct,p),undefined);
+const guard=new InferenceBudget(':memory:',p);
+guard.bind('main',1);
+guard.bind('sub',1,'main');
+assert.throws(()=>guard.reserve('main',50,500,'session-title'),/AUXILIARY_DISABLED/);
+const missing=guard.reserve('main',50,500);
+missing.observe(120);
+missing.finish(0);
+assert(missing.signal.aborted);
+guard.scopes.clear();
+guard.bind('main',1);
+assert.throws(()=>guard.reserve('main',50,500),/UNCONFIRMED_USAGE/);
+guard.bind('sub',1,'main');
+guard.bind('main',2);
+assert.throws(()=>guard.bind('sub',2,'main'),/STALE_CHILD/);
+guard.db.close();
+assert.throws(()=>policy({...p,turn:null}),/INVALID_BUDGET/);
+const uncapped=new InferenceBudget(':memory:',{...p,requests:null,session:null,batch:null});
+uncapped.bind('live',1);
+for(let i=0;i<12;i++)uncapped.reserve('live',100,200).finish(500);
+assert.throws(()=>uncapped.reserve('live',3000,200),/TURN_LIMIT/);
+uncapped.db.close();

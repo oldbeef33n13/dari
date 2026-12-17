@@ -1,4 +1,6 @@
 // 模型能力的宿主无关层：DARI 树的呈现、时间与数值格式、远程查询桥接。
+export {semanticPlanner,type Frame} from './semantic-context.ts';
+export {distributionReader,withRollup} from './distribution.ts';
 export { buildOption, CHART_WIDTH, plotHeight } from './chart/option.ts';
 export { renderEchartsSvg } from './chart/echarts.ts';
 export { renderMarkdown } from './chart/markdown.ts';
@@ -83,3 +85,13 @@ export type {Authority} from './semantic-decision.ts';
 
 export {readRelease,releaseHead,type Grant} from './definition-releases.ts';
 export {statusRequest} from './adapters/ic/status-request.ts';
+export {nativeRouter,guidance,type NativeRoute} from './native-route.ts';
+export {inventory,type Vocabulary,type Population} from './inventory.ts';
+export {executionContract,proveCount,proveQuery,type QueryContract,type CountContract,type SemanticProof} from './semantic-proof.ts';
+export type {SemanticQueryPlan,AggregateBinding,AggregateLanguage} from './query-plan.ts';
+
+export type {Interpretation} from './native-route.ts';
+export {composeMetrics,type Ranking} from './ranked-metrics.ts';
+export {statusMetrics} from './adapters/ic/status-metrics.ts';
+export {registry as statusRegistry,statusTerms,definitionNotes} from './adapters/ic/status-metrics.ts';
+export {discoverMetrics,type MetricLanguage} from './metric-discovery.ts';

@@ -129,6 +129,8 @@ export type ModelCheckPort = {
 export type RemoteResult={rows:SqlRow[];columns:ResultColumn[];max_rows?:number;pivot?:{index:unknown;cells:[unknown,unknown][]}[];total?:number};
 /** The adapter owns lowering, backend connections and execution. */
 export type ModelExecutionPort={
+    // Optional final ordering of a single projected result after host reduction.
+    finalOrder?:{column:string;direction:'asc'|'desc'};
     contractId:string;
     implementationId:string;
     execute(plan:unknown,parameters:unknown[],includeTotal?:boolean):RemoteResult;

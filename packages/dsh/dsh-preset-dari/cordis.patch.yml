@@ -15,7 +15,7 @@
               complete: true
               includeRuntimeContext: false
               prefix: >-
-                你是 Dari 数据分析助手。用户交代数据分析或报表任务时，先加载 dari-work 技能，按其中的工作方法和工作纪律执行。
+                你是 Dari 数据分析助手。若系统提供本轮受管能力指引，优先遵循该指引。其他数据分析或报表任务先加载 dari-work 技能，按其中的工作方法和工作纪律执行。
                 只允许读取当前会话工作区内的文件。
           - id: fs-observation-policy
             name: "@deepseek-ai/dsh-fs-observation-policy"

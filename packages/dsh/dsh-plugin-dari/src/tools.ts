@@ -1,4 +1,8 @@
-import {createDariTools,statusRequest} from '@local/dari-model';
+import {existsSync} from 'node:fs';
+import {join} from 'node:path';
+import {rankedStatusIntent} from './adapters/ic-ranking.ts';
+import {nativeBindings} from './adapters/native-bindings.ts';
+import {createDariTools,statusRequest,nativeRouter} from '@local/dari-model';
 import {ENABLE_KNOWLEDGE_SEARCH} from '@local/dari-model';
 import {reportExtractDariTool} from '@local/dari-model';
 import {moveEntryTool} from '@local/dari-model';
@@ -59,6 +63,18 @@ export function createTools({ knowledge, va, timeContext, attachments, approval,
       },
     },
   ];
-  const { tools, ...services } = createDariTools({intentProvider:statusRequest,config:config?.dari,knowledge,timeContext,attachments,drillEnabled});
+  const home=process.env.DSH_HOME;
+  const nativeOnMiss=!!home&&!config?.dari?.service&&!config?.dari?.uqlExecutor&&
+    existsSync(join(home,'native-on-miss.enabled'));
+  const nativeRoute=config&&!config.requireRunApproval?nativeRouter(nativeBindings(knowledge,config),{nativeOnMiss}):undefined;
+  const { tools, ...services } = createDariTools({
+    nativeRoute,
+    intentProvider(session,domain,spec,revision,stamp){
+      const intent=statusRequest(session,domain,spec,revision);
+      if(spec)return intent;
+      const decision=nativeRoute?.(session,domain,stamp);
+      // Only the complete ranked projection owns this built-in request.
+      return decision?.kind==='plan'&&decision.ranking?rankedStatusIntent(decision.key,decision.ranking):intent;
+    },config:config?.dari,knowledge,timeContext,attachments,drillEnabled});
   return Object.assign([...definitions, reportExtractDariTool({knowledge,approval,filePolicy}), removeFileTool({knowledge,approval,filePolicy}), moveEntryTool({knowledge,approval,filePolicy}), ...tools], services);
 }

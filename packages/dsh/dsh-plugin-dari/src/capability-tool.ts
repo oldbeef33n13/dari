@@ -18,7 +18,19 @@ const repair = (code:string, instruction:string, field?:string) =>
 const stale = () => repair('STALE_WORKSPACE','工作区已变动，请重新发现并规划，保留用户指定的口径。');
 
 // 工具只接受业务选项。身份解析、模型取证和稿件保管都留在宿主。
-export function createCapabilityTool(knowledge:Knowledge, config:PluginConfig, invoke:Invoke,
+function definedFields(value:unknown):unknown{
+  if(Array.isArray(value))return value.map(definedFields);
+  if(value&&typeof value==='object'&&Object.getPrototypeOf(value)===Object.prototype)
+    return Object.fromEntries(Object.entries(value).filter(([,v])=>v!==undefined).map(([k,v])=>[k,definedFields(v)]));
+  return value;
+}
+
+export function createCapabilityTool(...args:Parameters<typeof capabilityDefinition>):ToolDefinition{
+  const tool=capabilityDefinition(...args);
+  return {...tool,async execute(input,exec){return definedFields(await tool.execute(input,exec));}};
+}
+
+function capabilityDefinition(knowledge:Knowledge, config:PluginConfig, invoke:Invoke,
     approval?:()=>ApprovalService|undefined,attachments?:()=>AttachmentsService|undefined): ToolDefinition {
   type Candidate=Extract<ReturnType<typeof derivePolicy>,{status:'Candidate'}>;
   type Proposal={ref:string;expires:number;stamp:string;candidate:Candidate};

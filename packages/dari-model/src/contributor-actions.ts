@@ -11,8 +11,9 @@ export function contributorActions(plan:ContributorPlan, groups:GroupRow[], rows
   if(!groups||groups.length!==rows.length)return [];
   const date=new Intl.DateTimeFormat('sv-SE',{timeZone:plan.zone??'UTC'});
   const key=(site:string,day?:string)=>JSON.stringify([site,day]);
-  const bySite=new Map(groups.map(row=>[key(row.site,row.day?date.format(new Date(row.day)):undefined),row]));
-  const cellKey=(cells:readonly string[])=>key(cells[0],plan.weight?cells[1]:undefined);
+  const slice=(row:GroupRow)=>plan.dimension?String(row[plan.dimension as keyof GroupRow]??''):undefined;
+  const bySite=new Map(groups.map(row=>[key(row.site,slice(row)??(row.day?date.format(new Date(row.day)):undefined)),row]));
+  const cellKey=(cells:readonly string[])=>key(cells[0],plan.weight||plan.dimension?cells[1]:undefined);
   if(new Set(rows.map(cellKey)).size!==rows.length||rows.some(r=>!bySite.has(cellKey(r))))return [];
   return plan.actions.flatMap(({column,label,metric,set})=>{
     const ids=rows.map(cells=>{
@@ -31,7 +32,7 @@ export function contributorActions(plan:ContributorPlan, groups:GroupRow[], rows
         const statistic=peak||predicate?.statistic==='max'?'峰值':'均值';
         const comparison=predicate?.operator==='<'?'低于':'超过';
         const hit=predicate?.operator==='<'?'低于阈值':'超阈值';
-        return {title:label+' · '+row.site+(row.day?' · '+cells[1]:''),
+        return {title:label+' · '+row.site+(plan.dimension?' · '+slice(row):'')+(row.day?' · '+cells[1]:''),
           note:(plan.policyLabel?plan.policyLabel+'。':'')+'共 '+members.length+unit+'，第 '+(offset+1)+'–'+end+unit+'。'+
             (peak?'已复算最大值，列出达到峰值的主体。':predicate?'已核对'+statistic+'严格'+comparison+plan.threshold+plan.unit+' 的主体数和有效主体数。':plan.weight?(plan.weight==='sample'?'有效采样等权':'主体等权')+'，已核对平均值。':'按资源种类和设备 ID 区分。'),
           fields:members.slice(offset,end).map(({kind,id,matched,reading,samples})=>({

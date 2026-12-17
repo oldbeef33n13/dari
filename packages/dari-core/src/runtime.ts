@@ -411,7 +411,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,par
   const spec={...n.checkedSpec,...(n.checkedTimeFormats?{formats:Object.fromEntries(Object.entries(n.checkedTimeFormats).map(([key,format])=>[key,resolvedTimeFormat(format)]))}:{})};
   // This channel is populated from model metadata only, never from a tree.
   delete spec.displayFormats;
-  const sort=n.checkedSortHeader;
+  const sort=model?.finalOrder??n.checkedSortHeader;
   const defaults=Object.entries((n.checkedFields??{}) as Record<string,Type>).flatMap(([key,type])=>{
    const labels=(type.kind==='option'?type.inner:type)?.codec?.variantLabels;
    return labels&&Object.keys(labels).length?[[key,{entries:Object.entries(labels)}]]:[];

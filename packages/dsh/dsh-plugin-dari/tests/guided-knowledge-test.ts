@@ -83,7 +83,7 @@ const {apply}=await import('../src/index.ts');
 const registered:ToolDefinition[]=[];const disposers:(()=>void)[]=[];
 apply({get(){},logger:{info(){}},tools:{register(t:ToolDefinition){registered.push(t);}},effect(fn:()=>unknown){const d=fn();if(typeof d==='function')disposers.push(d as ()=>void);},on(){return ()=>{};}} as never,{});
 try {
- assert.deepEqual(registered.map(t=>t.name).sort(),[...tools.map(t=>t.name),'dari_resolve_tenant','dari_object_context','dari_capability'].sort());
+ assert.deepEqual(registered.map(t=>t.name).sort(),[...tools.map(t=>t.name),'dari_resolve_tenant','dari_object_context','dari_capability','dari_answer','dari_plan_count','dari_plan_metrics'].sort());
  const infoTool=registered.find(t=>t.name==='dari_kg_info')!;
  const infoValue=await call('dari_kg_info',{ids:['datasets/d/dimensions/id']});
  const infoText=infoTool.output.render({} as never,infoValue as never).map(b=>b.text??'').join('');
@@ -116,3 +116,14 @@ assert.match(rendered,/已归一化 2 个来源值/);
 assert.match(rendered,/demo::Device::kind/);
 assert.match(rendered,/对应 `demo::Base::category` 的 `demo::Category::NetworkSwitch`/);
 assert.doesNotMatch(rendered,/读取失败/);
+
+import {progressive} from '../src/context-page.ts';
+const paged=progressive(boundInfo);
+const batch=['demo::D','demo::A','demo::B','demo::C','demo::E'];
+const page=await paged.execute({ids:batch} as never,{}) as any;
+assert.equal(page.contextPage.end,4);
+assert(!JSON.stringify(page).includes('demo::E'));
+const blocks=paged.output.render({} as never,page as never);
+assert.match(blocks[0].text!,/page=2/);
+const lastPage=await paged.execute({ids:batch,page:2} as never,{});
+assert(JSON.stringify(lastPage).includes('demo::E'));

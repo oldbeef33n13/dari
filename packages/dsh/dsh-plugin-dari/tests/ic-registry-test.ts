@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import {guidance,statusRegistry,type Knowledge} from '@local/dari-model';
+import {icInventory} from '../src/adapters/ic-inventory.ts';
+const parse=icInventory({} as Knowledge,{});
+const prefix='甲有限公司按站点统计网络设备';
+const plan=parse(prefix+'离线设备占比、无告警设备数按无告警率降序取前3名，点击数量看设备');
+assert(plan?.kind==='plan'&&plan.ranking);
+assert.equal(plan.ranking.revision,statusRegistry.revision);
+assert.deepEqual(plan.ranking.columns,['site','name','m_offline_rate','m_clear']);
+assert.deepEqual(plan.ranking.drills,['m_clear']);
+assert.deepEqual(statusRegistry.entries.get('m_offline')?.formula,{kind:'count',members:['Offline']});
+assert.deepEqual(statusRegistry.entries.get('m_clear')?.formula,{kind:'count',members:['Normal','Offline','Unregistered',null]});
+const pending=parse(prefix+'在线率和健康率');
+assert(pending?.kind==='confirm'&&!pending.choices.length);
+assert.match(guidance(pending),/禁止自行添加选项/);
+assert.match(guidance(pending),/分母范围/);
+assert.notEqual(parse(prefix+'前天的离线率')?.kind,'plan');

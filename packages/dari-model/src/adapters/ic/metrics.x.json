@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "aliases": [
+    {"term":"离线设备数","id":"m_offline"},
+    {"term":"离线设备占比","id":"m_offline_rate"},
+    {"term":"无告警设备数","id":"m_clear"},
+    {"term":"无告警设备占比","id":"m_clear_rate"}
+  ],
+  "questions": [
+    {"term":"健康率","question":"请确认设备健康率的健康判定条件、分母范围和统计时间，是否需要结合历史采样？"},
+    {"term":"设备健康率","question":"请确认设备健康率的健康判定条件、分母范围和统计时间，是否需要结合历史采样？"}
+  ]
+}
