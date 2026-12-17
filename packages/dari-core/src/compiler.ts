@@ -1225,30 +1225,19 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     return {...field,value:value.dimensionNullKey
      ?{...value,args:value.args.map(input)}:input(value)};
    });
-   const condition=(value:Node):Node=>{
+   // Move every free source reference across the projection boundary.
+   // The model proves dependency on the group keys for non-aggregate reads.
+   const lowerAggregate=(value:Node):Node=>{
     if(value.k==='ref'&&value.path.length===2&&n.bindings.some((binding:Node)=>binding.name===value.path[0]))
      return input(value);
-    if(value.k==='call')return {...value,args:value.args.map(condition)};
-    if(value.k==='binary')return {...value,left:condition(value.left),right:condition(value.right)};
-    if(value.k==='unary')return {...value,value:condition(value.value)};
-    if(value.k==='array')return {...value,items:value.items.map(condition)};
-    return value;
-   };
-   const lowerAggregate=(value:Node):Node=>{
-    const operand=nullPolicy(value);
-    if(operand)return {...value,args:[lowerAggregate(operand)]};
-    if(value.k==='call'&&['case_when','or','unwrap_or','is_some','is_none','ratio','difference','growth_rate'].includes(value.name))
-     return {...value,args:value.args.map(lowerAggregate)};
-    if(value.k==='unary')return {...value,value:lowerAggregate(value.value)};
-    if(value.k==='binary')
-     return {...value,left:lowerAggregate(value.left),right:lowerAggregate(value.right)};
-    if(value.k==='call'&&value.name==='count_if'){
-     return {...value,args:value.args.map(condition)};
-    }
-    if(value.k==='call'&&['count','count_distinct','sum','avg','max','min'].includes(value.name)){
-     return {...value,args:value.args.map((arg:Node)=>input(arg))};
-    }
     if(value.k==='projection'&&value.path.length===1)return output(value.path[0],value.at);
+    if(value.k==='call'){
+     const bind=['count','count_distinct','sum','avg','max','min'].includes(value.name)?input:lowerAggregate;
+     return {...value,args:value.args.map(bind)};
+    }
+    if(value.k==='binary')return {...value,left:lowerAggregate(value.left),right:lowerAggregate(value.right)};
+    if(value.k==='unary')return {...value,value:lowerAggregate(value.value)};
+    if(value.k==='array')return {...value,items:value.items.map(lowerAggregate)};
     return value;
    };
    const fields=resultFields.map(field=>({...field,value:lowerAggregate(field.value)}));

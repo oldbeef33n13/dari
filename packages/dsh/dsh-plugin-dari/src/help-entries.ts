@@ -27,7 +27,7 @@ export const operatorGroups = {
     is_some: "`is_some(value)` 判断可选值是否存在，保留原字段类型。",
     is_none: "`is_none(value)` 判断可选值是否为空。",
     is_empty: "`is_empty(table)` 判断有界结果表是否为空，也可判断已构造的时间区间。",
-    or: "`a |> or(b)` 取两个同类型可空值中的首个非空值，返回 `Option(T)`。远端明细投影可合并两个可空列。",
+    or: "`a |> or(b)` 取两个同类型可空值中的首个非空值，返回 `Option(T)`。可用于远端投影和谓词。布尔值 `False` 也属于非空值，逻辑或用 `||`。",
     unwrap_or: "`可选值 |> unwrap_or(默认值)` 给空值指定同类型默认值，只在左侧为空时求默认值。",
     "lookup!": "`value.lookup!(labels)` 按静态映射查找，返回可选值。组件选择器可写 `$.cls.lookup!(labels) |> unwrap_or(\"其他\")`，键类型须与输入一致且唯一。",
   },

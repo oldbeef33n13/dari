@@ -48,7 +48,7 @@ function requiresInput(stage:Stage,hasInput:boolean,operation:Node):boolean {
 }
 export type Selection={
  origin?:Node;
- source:string; names:Map<string,string>; fields:Node[]; columns:Set<string>; reserved?:ReadonlySet<string>;
+ source:string; names:Map<string,string>; fields:Node[]; columns:Set<string>; reserved?:Set<string>;
 };
 export function selectMember(selection:Selection,value:Node):string{
  const {source,names,fields,columns,reserved}=selection;
@@ -57,6 +57,7 @@ export function selectMember(selection:Selection,value:Node):string{
  if(prior)return prior;
  let name=member;
  while(reserved?.has(name)||columns.has(name))name='input_'+name;
+ reserved?.add(name);
  names.set(member,name);
  columns.add(name);
  fields.push({k:'field',name,at:value.at,value:{...value,path:[source,member]}});
@@ -309,7 +310,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  }
  // Export the identity and the members read by subsequent consumers. All
  // aliases of one node share a selection, scoped to this input of the join.
- function asColumns(input:Relation,site:Node,reserved?:ReadonlySet<string>):Relation{
+ function asColumns(input:Relation,site:Node,reserved?:Set<string>,matchIdentity=false):Relation{
   if(input.dataset.container!=='table')fail(site,'Identity matching requires a table');
   if(input.dataset.schema==='columns')return input;
   const fields:Node[]=[];
@@ -328,7 +329,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    const dataset=findDataset(model,source),union=model.abstractDatasetUnions?.get(source);
    const primary=datasetKeys(union)??dataset?.identityKeys;
    const identityMembers=primary?.length?new Set(primary):evidenceMembers(dataset,union,false);
-   for(const key of evidenceMembers(dataset,union,['connect','exists'].includes(site.name)&&!site.wireSymbol)){
+   for(const key of evidenceMembers(dataset,union,matchIdentity&&!site.wireSymbol)){
     const column=selectMember(selection,{...ref(id,site.at),path:[id,key]});
     if(identityMembers.has(key))identity.add(column);
    }
@@ -338,7 +339,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   }
   const row=exportRow(input.row);
   for(const [name,source] of input.scope)scope.set(name,exportRow(source));
-  if(!columns.size&&site.name!=='order_by'&&site.name!=='group_by')fail(site,'Matching a model input requires a published identity');
+  if(matchIdentity&&!columns.size)fail(site,'Matching a model input requires a published identity');
   const project=call('project',[{k:'object',fields,at:site.at}],site.at);
   return {...input,scope,row,steps:[...input.steps,project],stage:advanceStage(input.stage,project),dataset:{...columnDataset,columns,alignedType:input.dataset.alignedType}};
  }
@@ -352,9 +353,10 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const policy=connecting?op.args[0]:undefined;
   if(connecting&&(policy.k!=='call'||!['allow_none','deny_none'].includes(policy.name)||policy.args.length!==1))
    fail(op,'Projected connect requires connect(deny_none(right)) or connect(allow_none(right))');
-  const edge=op.args.length===2?(connecting?policy.args[0]:op.args[0]):undefined;
+  const byValue=!connecting&&op.args.length===2&&op.args.every((arg:Node)=>arg.k==='ref'&&arg.path.length===2);
+  const edge=!byValue&&op.args.length===2?(connecting?policy.args[0]:op.args[0]):undefined;
   if(edge&&(edge.k!=='ref'||edge.path.length!==1))fail(edge,'Expected a published Relation symbol');
-  const peer=connecting&&!edge?policy.args[0]:op.args.at(-1);
+  const peer=byValue?ref(op.args[1].path[0],op.args[1].at):connecting&&!edge?policy.args[0]:op.args.at(-1);
   if(peer.k!=='ref'||peer.path.length!==1)fail(peer,'Expected a projected result binding');
   if(!connecting&&!edge&&peer.path[0].includes('::'))
    fail(peer,'exists requires bound endpoints for a named relation',{code:'exists-endpoints',
@@ -363,13 +365,26 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(op.anchor&&!left.scope.has(op.anchor.path[0]))
    fail(op.anchor,'Relation endpoint '+displayBinding(op.anchor)+' is not in the input scope');
   const target=useRelation(peer.path[0],peer);
-  left=asColumns(left,op,target.dataset.columns);
-  const right=asColumns(target,peer,left.dataset.columns);
+  // Both sides can export members lazily, in either order. Allocate each
+  // (source occurrence, member) once in the joined row's namespace.
+  const reserved=new Set([...left.dataset.columns??[],...target.dataset.columns??[]]);
+  for(const side of [left,target]){
+   for(const row of side.scope.values()){
+    if(row.selection)row.selection.reserved=reserved;
+   }
+  }
+  left=asColumns(left,op,reserved,!byValue);
+  const right=asColumns(target,peer,reserved);
   const mode=connecting?(policy.name==='allow_none'?'left_join':'inner_join'):(negative?'anti_join':'semi_join');
-  const keys=op.bridgeKeys?.map(({left:column,right}:Node)=>({
+  const columnName=(column:Node,side:Relation)=>{
+   const output=rewrite(column,side.scope);
+   if(output.path?.[0]!=='out'||output.path.length!==2)fail(column,'Expected one column of the matching input');
+   return output.path[1];
+  };
+  const keys=byValue?[{left:columnName(op.args[0],left),right:columnName(op.args[1],right)}]:op.bridgeKeys?.map(({left:column,right}:Node)=>({
    left:column.path[0]==='out'?column.path[1]:rewrite(column,left.scope).path[1],right
   }))??[];
-  const step={...op,name:'identity_join',keys,mode:keys.length?(policy.name==='allow_none'?'expand_optional':'expand'):mode,edge,args:[],peerRow:right.row};
+  const step={...op,name:'identity_join',keys,mode:connecting&&keys.length?(policy.name==='allow_none'?'expand_optional':'expand'):mode,edge,args:[],peerRow:right.row};
   // A derived join publishes one flat row. Preserve qualified references
   // only for columns actually projected by that side of the join.
   const scope=new Map(left.scope);
@@ -461,7 +476,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    const field={k:'field',name:key.path[1],at:key.at,value:key};
    operation={...operation,args:[{k:'object',fields:[field],at:key.at,end:key.end}]};
   }
-  if(input.dataset.schema==='members'&&operation.name==='order_by')input=asColumns(input,operation);
+  if(input.dataset.schema==='members'&&['order_by','count_distinct'].includes(operation.name))input=asColumns(input,operation);
   const dataset=inferDataset(input.dataset,operation);
   if(operation.name==='connect'||operation.name==='filter'){
    const derived=derivedRelation(input,operation);
