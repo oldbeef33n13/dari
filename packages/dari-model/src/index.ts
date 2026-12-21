@@ -55,3 +55,13 @@ export * from './move-entry.ts';
 export * from './remove-file.ts';
 
 export type { ModelToolCall } from './plugin-worker.ts';
+export { planDeviceDrill,deviceQuery } from './device-query.ts';
+export { preflightInteractions } from './interaction-preflight.ts';
+export { planTablePage,tableQuery,validTableOptions,type TableOptions,type TablePlan,type TablePage } from './table-page.ts';
+export { profileQuery } from './device-profile.ts';
+export { navigationQuery } from './navigation.ts';
+export {resolveTopologyContext,type TopologyTarget} from './topology-context.ts';
+export { snapshotProfiles } from './table-profiles.ts';
+export { dateRange,rebindDates,validPageRevision } from './view-actions.ts';
+export { planTrend,trendQuery } from './trend-query.ts';
+export { validTrendRequest } from './trend-views.ts';

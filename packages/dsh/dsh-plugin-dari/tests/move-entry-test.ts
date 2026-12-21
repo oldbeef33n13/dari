@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,symlinkSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,symlinkSync,utimesSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {moveEntryTool} from '@local/dari-model';
@@ -33,7 +33,7 @@ try{
  decision='allowed-once';onApproval=()=>writeFileSync(join(root,'new'),'concurrent destination');
  await assert.rejects(call({src:'keep',sink:'new'}),/sink already exists/);
  assert.equal(readFileSync(join(root,'new'),'utf8'),'concurrent destination');
- onApproval=()=>writeFileSync(join(root,'keep'),'changed');
+ onApproval=()=>{const path=join(root,'keep');writeFileSync(path,'changed');utimesSync(path,1,1);};
  await assert.rejects(call({src:'keep',sink:'next'}),/src changed/);
  assert(!existsSync(join(root,'next')));
  onApproval=()=>{};const abort=new AbortController();abort.abort();

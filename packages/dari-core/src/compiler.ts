@@ -33,10 +33,13 @@ export const editorFunctions=[
  ...Object.keys(calendarFunctions)
 ];
 export type Type={kind:string;name?:string;modelLogical?:string;wireStorage?:string;displayName?:string;semantic?:string;conversionUnit?:{quantity:string;scale:number};measure?:{metric:string;quant:string};presentation?:{multiplier:number;suffix:string;precision?:number};meanResult?:Type;inner?:Type;fields?:Record<string,Type>;input?:Type;output?:Type;codec?:import('./model.ts').ValueCodec};
-export type Binding={internal?:boolean;type:Type;ast:Node;kind:string;modelPlan?:unknown;pivot?:import('./model.ts').PivotOptions;viewport?:import('./model.ts').ViewportContract;includeTotal?:boolean;parameters?:Node[];result?:ResultContract};
+export type Binding={internal?:boolean;type:Type;ast:Node;kind:string;intent?:IntentType;modelPlan?:unknown;pivot?:import('./model.ts').PivotOptions;viewport?:import('./model.ts').ViewportContract;includeTotal?:boolean;parameters?:Node[];result?:ResultContract};
 export type CheckedReference={at:number;path:string[];type:Type;rootType:Type;symbol?:string};
 export type CheckedTreeNode={at:number;name:string;contract?:ComponentContract;attributes:{at:number;name:string;type?:Type}[]};
-export type Program={treeNodes:CheckedTreeNode[];references:CheckedReference[];types:Map<string,Type>;bindings:Map<string,Binding>;answer:string;source:string;warnings:import('./diagnostics.ts').Diagnostic[];model?:ModelPort;modelContractId?:string;modelImplementationId?:string;contextType?:Type;contextContractId?:string;host?:HostPort};
+export type CheckedInteraction={source:string;field:string;target:string;at:number;end:number;targetAt:number;valid:boolean;
+ kind?:'drill_down'|'filter'|'open_profile'|'navigate'|'action'|'drill_path';
+ view?:string;mode?:'prefer'|'only'|'off';targetField?:string;via?:string;path?:string[]};
+export type Program={answerFigures?:{kind:string;source:string;view?:string;spec:Record<string,unknown>;nested:boolean}[];treeNodes:CheckedTreeNode[];references:CheckedReference[];interactions:CheckedInteraction[];types:Map<string,Type>;bindings:Map<string,Binding>;answer:string;source:string;warnings:import('./diagnostics.ts').Diagnostic[];model?:ModelPort;modelContractId?:string;modelImplementationId?:string;contextType?:Type;contextContractId?:string;host?:HostPort};
 const scalar=(name:string):Type=>sharedTypes[name]??{kind:'scalar',name,codec:primaryCodecs[name]};
 export const builtinTypes:Readonly<Record<string,Type>>=Object.freeze(Object.fromEntries([
  ...['Int','Float','String','Bool',...Object.keys(sharedTypes)].map(n=>[n,scalar(n)] as const),...Object.entries(calendarTypes)
@@ -124,6 +127,67 @@ function modelPresence(root:number,pair:ScanSource['pair'],steps:QueryOperation[
  return presence;
 }
 function mismatchDetails(wanted:Type,got:Type):FaultDetails {return got.kind==='option'&&same(wanted,got.inner!)?{code:'nullable-value',reason:'需要非空值，但表达式可能为空',suggestion:'若有业务默认值，用 unwrap_or；若来自表字段且允许丢弃空值行，在 project 的字段最外层使用 deny_none'}:{code:'type-mismatch',reason:'期望类型与表达式的业务类型或容器形态不一致',suggestion:'保留业务类型约束，核对输入契约和投影；不要只按底层存储类型强行转换'};}
+// A declaration can only nominate a dataset already in the checked input path.
+// Transformation, model validation and permission checks still belong to the executor.
+function hasInteractionTarget(q:IntentType,target:DatasetSymbol):boolean {
+ const source=q.source;
+ if(source.kind!=='scan')return source.inputs.some(branch=>hasInteractionTarget(branch,target));
+ const matches=(index:number)=>source.nodes[index]?.dataset.symbol===target.symbol;
+ return matches(source.root)||!!source.pair&&matches(source.pair.right)||q.steps.some(s=>s.kind==='connect'&&(matches(s.from)||matches(s.to)));
+}
+function checkInteractions(p:Program,rules:Node[],displayed:Set<string>,views:Map<string,string>){
+ const seen=new Map<string,Map<string,CheckedInteraction>>();
+ for(const rule of rules){
+  const {source,field,sourceAt,fieldAt,targetAt,targetEnd,view,mode,targetField,via}=rule,key=source+'.'+field;
+  const drill=rule.k==='drill_down'||rule.k==='drill_path';
+  const dataset=drill&&p.model?findDataset(p.model,rule.target):undefined,target=dataset?.symbol??rule.target;
+  const scope=JSON.stringify([key,view,drill?'drill':rule.k]);
+  const group=seen.get(scope)??new Map<string,CheckedInteraction>();
+  const signature=JSON.stringify([target,targetField,via,mode??'only',rule.path]);
+  if(group.has(signature))continue;
+  const item:CheckedInteraction={source,field,target,at:rule.at,end:rule.end!,targetAt,valid:true,
+   kind:rule.k as CheckedInteraction['kind'],view,mode,targetField,via,...(rule.path?.length?{path:rule.path}:{})};
+  // Retain rejected declarations so a failed preference cannot silently enable an inferred action.
+  p.interactions.push(item);
+  function reject(code:string,message:string,at=targetAt,end=targetEnd){
+   item.valid=false;
+   p.warnings.push({stage:'type',severity:'warning',code:'interaction-'+code,asset:key,at,end,message});
+  }
+  const first=group.values().next().value;
+  if(first&&drill){
+   first.valid=false;
+   reject('conflict','同一指标指定了不同的下钻目标 '+first.target+' 和 '+target+'，请保留一个目标');
+  }
+  group.set(signature,item);seen.set(scope,group);
+  const binding=p.bindings.get(source);
+  if(!binding?.intent||binding.internal||binding.type.kind!=='table'){
+   reject('source','下钻来源 '+source+' 必须是已检查的远端查询结果表',sourceAt,sourceAt+source.length);
+   continue;
+  }
+  const fields=binding.type.inner!.fields!;
+  if(view&&views.get(view)!==source){
+   reject('view','视图 '+view+' 未绑定到 '+source,sourceAt,fieldAt+field.length);continue;
+  }
+  if(!drill){
+   if(!Object.hasOwn(fields,field)){reject('field','找不到交互字段 '+key,fieldAt,fieldAt+field.length);continue;}
+   p.references.push({rootType:binding.type,type:fields[field],at:sourceAt,path:[source,field]});
+   if(rule.k==='filter'){
+    const dest=p.bindings.get(views.get(target)??target);
+    if(!dest?.intent||!Object.hasOwn(dest.type.inner?.fields??{},targetField))
+     reject('target','找不到明细列 '+target+'.'+targetField);
+   }
+   continue;
+  }
+  if(!Object.hasOwn(fields,field)||!numeric(fields[field])){
+   reject('field','下钻指标 '+key+' 必须是来源表中的数值字段',fieldAt,fieldAt+field.length);
+   continue;
+  }
+  p.references.push({at:sourceAt,path:[source,field],type:fields[field],rootType:binding.type});
+  if(!displayed.has(key))reject('display','Answer 中未使用 '+key+' 作为图表数值',fieldAt,fieldAt+field.length);
+  if(!dataset)reject('target','模型未发布下钻目标 '+target);
+  else if(!hasInteractionTarget(binding.intent,dataset))reject('path','下钻目标 '+target+' 未出现在 '+source+' 的查询路径中');
+ }
+}
 export function check(source:string,model?:ModelPort,options:CheckOptions={}):Program{
  const diagnostics=new DiagnosticCollector();
  try{return checkProgram(source,model,options,diagnostics);}catch(e){if(e instanceof DiagnosticFailure)throw e;if(e instanceof Fault){diagnostics.report(faultDiagnostic(e,'syntax'));throw new DiagnosticFailure(source,diagnostics.list());}throw e;}
@@ -135,7 +199,8 @@ export function analyze(source:string,model?:ModelPort,options:CheckOptions={}):
  catch(error){if(error instanceof Fault){diagnostics.report(faultDiagnostic(error,'syntax'));return {diagnostics:diagnostics.list()};}throw error;}
 }
 function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},diagnostics=new DiagnosticCollector(),partial=false):Program{
- const p:Program={treeNodes:[],references:[],types:new Map(Object.entries(builtinTypes)),bindings:new Map(),answer:'answer',source,warnings:[],model,modelContractId:model?.contractId,modelImplementationId:model?.implementationId,contextType:options.contextType,contextContractId:options.contextContractId,host:options.host};
+ const p:Program={treeNodes:[],references:[],interactions:[],types:new Map(Object.entries(builtinTypes)),bindings:new Map(),answer:'answer',source,warnings:[],model,modelContractId:model?.contractId,modelImplementationId:model?.implementationId,contextType:options.contextType,contextContractId:options.contextContractId,host:options.host};
+ const interactionRules:Node[]=[],displayedValues=new Set<string>(),views=new Map<string,string>();
  const failed=new Set<string>();let asset:string|undefined;
  const warn:WarnReporter=d=>{
   const expression=d.expression??(d.end!==undefined?source.slice(d.at,d.end):undefined);
@@ -886,7 +951,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const parts=complete.keys.map(part=>{
      const item=fields.find(f=>{
       const other=member(f.value);
-      return other && other.path[0]===alias && other.path[1]===part;
+      return other!==undefined&&other.path[0]===alias&&other.path[1]===part;
      })!;
      return item.name+': '+expressionHint(member(item.value)!);
     });
@@ -2204,7 +2269,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     axes:{x:data.pivot.index,series:data.pivot.columns,value:data.pivot.values},
     details:pivotLineDetails(data.pivot,attrs.data.path[0])
    }:undefined;
-   const allowed=['data','nodes','spec',...(attrs.spec?[]:['x','value','series','title','style','layout','value_min','unit','x_label','value_label','formats','x_axis'])];
+   if(attrs.view){
+    const view=attrs.view.value;
+    if(asset!==p.answer||attrs.view.k!=='literal'||typeof view!=='string'||!/^[a-zA-Z_][a-zA-Z_0-9]{0,63}$/.test(view)||
+       views.has(view)||p.bindings.has(view)||/^(chart|table)_\d+$/.test(view))err(attrs.view,'Expected a unique Answer view name');
+    views.set(view,attrs.data.path[0]);n.checkedView=view;
+    delete attrs.view;
+   }
+   const allowed=['data','nodes','spec','view',...(attrs.spec?[]:['x','value','series','title','style','layout','value_min','unit','x_label','value_label','formats','x_axis'])];
    settle(n.attrs,(attribute:Node)=>{
     if(!allowed.includes(attribute.name))
      err(attribute,'Unknown figure attribute '+attribute.name+' on '+n.name+'; chart configuration belongs in spec = {...}',pivotAxes?.details);
@@ -2220,8 +2292,24 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(diagnostics.hasErrors(checkpoint))throw new UpstreamTypeUnavailable();
    n.checkedSpec=spec;n.checkedFields=fields;
    if(viewport)n.checkedViewport=viewport;
-   if(n.name==='Table')checkTableTotal(n,attrs.data);
-   n.checkedPaths=Object.keys(fields).filter(key=>!Object.hasOwn(data.type.inner!.fields!,key)).map(key=>key.split('.'));return {kind:'figure'};
+   // One wide metric preserves row identity. Only the interaction candidate
+   // uses the original value field; rendering keeps the authored wide spec.
+   if(n.name==='LineChart'&&Array.isArray(spec.series)&&spec.series.length===1&&
+      typeof spec.series[0]?.value==='string'&&spec.value===undefined)
+    n.lineSourceSpec={...spec,series:undefined,value:spec.series[0].value};
+   const interactionSpec=n.lineSourceSpec??spec;
+   if(asset===p.answer&&typeof interactionSpec.value==='string')displayedValues.add(attrs.data.path[0]+'.'+interactionSpec.value);
+   if(n.name==='Table'){
+    checkTableTotal(n,attrs.data);
+    // A visible numeric cell can be a drill source, just like a chart value.
+    // The model adapter still has to prove the relationship to the target.
+    if(asset===p.answer)for(const key of Array.isArray(spec.columns)?spec.columns:Object.keys(fields))
+     displayedValues.add(attrs.data.path[0]+'.'+key);
+   }
+   n.checkedPaths=Object.keys(fields).filter(key=>!Object.hasOwn(data.type.inner!.fields!,key)).map(key=>key.split('.'));
+   // Static candidates only. A conditional branch may never be rendered.
+   if(asset===p.answer)(p.answerFigures??=[]).push({kind:n.name,source:attrs.data.path[0],view:n.checkedView,spec:interactionSpec,nested:!!n.checkedPaths.length});
+   return {kind:'figure'};
   }
   const signature=Object.fromEntries(Object.entries(builtinComponents).map(([name,c])=>[name,Object.keys(c.attributes)]));
   const optionalAttrs=Object.keys(commonAttributes);
@@ -2285,6 +2373,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
  let localId=0;
  for(let declarationIndex=0;declarationIndex<declarations.length;declarationIndex++){
   const d=declarations[declarationIndex];
+  if(d.k==='interaction'){interactionRules.push(...d.rules);continue;}
   asset=d.owner?d.owner+(d.label?' / '+d.label:''):d.name;
   if(d.k==='declaration'&&d.value.k==='query'&&!d.value.loweredBindings){
    try{if(!model)err(d.value,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'远端结果类型尚未由模型证明；独立本地节点仍会继续检查',suggestion:'配置实现 ModelCheckPort 的集成模块后完成远端证明'});d.value=lowerNodeBindings(d.value,model,finding,warn);}catch(error){finding(error);failed.add(d.name);continue;}
@@ -2298,7 +2387,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   try{
   if(p.types.has(d.name)||p.bindings.has(d.name))err(d,'Duplicate declaration '+d.name);
   if(d.k==='type'){const t=type(d.value);if(t.kind==='nominal'&&d.value.name==='struct')t.name=d.name;p.types.set(d.name,t);continue;}
-  let t:Type,kind='value',modelShape:CheckedIntent|undefined,modelOrdering:Ordering[]=[];const parameters:Node[]=[];
+  let t:Type,kind='value',checkedIntent:IntentType|undefined,modelShape:CheckedIntent|undefined,modelOrdering:Ordering[]=[];const parameters:Node[]=[];
   if(d.value.k==='context'){
    if(d.declarationKind!=='data')err(d,'context! must directly initialize a top-level data declaration');
    if(p.contextType?.kind!=='schema')err(d,'context! requires a host-provided Schema contract');
@@ -2335,7 +2424,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const steps=conversion?d.value.steps.slice(0,-1):d.value.steps;
    const countedStep=steps.find((step:Node)=>step.name==='truncate');
    const query={...d.value,steps};
-   const intent=modelQuery(query,parameters);
+   const intent=checkedIntent=modelQuery(query,parameters);
    const encoded=encodeIntent(intent,sourceEvidence,model?.supportsLiteralFalse);
    const expectedProof=proofTarget(intent,model!.contractId,encoded);
    let shape!:CheckedIntent;try{shape=model!.check_type(intent,encoded);}catch(error){throw modelFailure(error,intent,d.value);}
@@ -2464,9 +2553,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const wanted=type(d.annotation);
    if(!compatible(wanted,t!))err(d,'Declaration annotation expects '+show(wanted)+'; got '+show(t!),mismatchDetails(wanted,t!));
    if(wanted.kind==='option'&&t!.name==='None')t=wanted;
-  }if(d.editorBinding){const b=d.editorBinding;p.references.push({at:b.nameAt??b.at,path:[b.displayName??b.name],type:t!,rootType:t!});}p.bindings.set(d.name,{internal:!!d.internal,type:t!,ast:d.value,kind,modelPlan:modelShape?.plan,pivot:modelShape?.pivot,viewport:modelShape?.viewport,includeTotal:kind==='model'&&(!!modelShape?.viewport||d.value.steps.some((step:Node)=>step.name==='truncate')),parameters,result:(modelShape?{element:modelShape.element,container:t!.kind==='option'?'option':t!.kind==='viewport'?'viewport':'table',minRows:modelShape.minRows,maxRows:modelShape.maxRows,keyColumns:modelShape.keyColumns,ordering:modelOrdering}:kind==='literal_table'?{element:t!.inner!,container:'table',minRows:d.value.args[0].items.length,maxRows:d.value.args[0].items.length,ordering:[]}:undefined)});
+  }if(d.editorBinding){const b=d.editorBinding;p.references.push({at:b.nameAt??b.at,path:[b.displayName??b.name],type:t!,rootType:t!});}p.bindings.set(d.name,{internal:!!d.internal,type:t!,ast:d.value,kind,...(checkedIntent?{intent:checkedIntent}:{}),modelPlan:modelShape?.plan,pivot:modelShape?.pivot,viewport:modelShape?.viewport,includeTotal:kind==='model'&&(!!modelShape?.viewport||d.value.steps.some((step:Node)=>step.name==='truncate')),parameters,result:(modelShape?{element:modelShape.element,container:t!.kind==='option'?'option':t!.kind==='viewport'?'viewport':'table',minRows:modelShape.minRows,maxRows:modelShape.maxRows,keyColumns:modelShape.keyColumns,ordering:modelOrdering}:kind==='literal_table'?{element:t!.inner!,container:'table',minRows:d.value.args[0].items.length,maxRows:d.value.args[0].items.length,ordering:[]}:undefined)});
   }catch(error){finding(error);if(!p.bindings.has(d.name)&&!p.types.has(d.name))failed.add(d.name);}
  }
+ checkInteractions(p,interactionRules,displayedValues,views);
  if(diagnostics.hasErrors()&&!partial)throw new DiagnosticFailure(source,diagnostics.list(),p.warnings);
  if(p.bindings.get(p.answer)?.type.kind!=='answer'&&!diagnostics.hasErrors())diagnostics.report(faultDiagnostic(new Fault('One answer tree! { Answer [...] }; is required',source.length),'type'));
  if(diagnostics.hasErrors()&&!partial)throw new DiagnosticFailure(source,diagnostics.list(),p.warnings);return p;

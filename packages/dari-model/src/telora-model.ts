@@ -1,3 +1,4 @@
+import {readDisplayLabels,readPresentationCatalog} from './display-labels.ts';
 import {readRelationPaths} from './relation-paths.ts';
 import type {UnionBranch,GroupingDimension,IdentityTarget,IdentityLift} from "../../dari-core/src/model.ts";
 import {readUnionSets} from './abstract-dataset-unions.ts';
@@ -31,9 +32,10 @@ export class ModelAbiTimeout extends Error {
 
 type ModelStats = {requests:number;checkMs:number[];contractMs:number;timeout?:ModelAbiTimeout};
 
-export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
+export async function openModel(artifact:string,dialect:ModelDialect='Sqlite',presentation=true){
     accessSync(artifact);
     const artifactBytes=readFileSync(artifact);
+    const catalog=presentation?readPresentationCatalog(artifact,createHash('sha256').update(artifactBytes).digest('hex')):undefined;
     const wasmGc=isWasmGcArtifact(artifactBytes);
     const buffer=new SharedArrayBuffer(8+8*1024*1024),state=new Int32Array(buffer,0,2),bytes=new Uint8Array(buffer,8);
     const worker=new Worker(new URL('./model-worker.mjs',import.meta.url),{execArgv:[],workerData:{buffer,artifact:pathResolve(artifact),wasmGc}});
@@ -80,7 +82,7 @@ export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
     return buildModelBridge(request, createHash('sha256').update(artifactBytes).update(dialect).digest('hex'), dialect, stats, async ()=>{
         if(!closed){closed=true;worker.postMessage({close:true});}
         await exited;
-    });
+    },undefined,undefined,undefined,catalog);
 }
 
 export interface WasmGcKnowledgePayload {
@@ -315,7 +317,7 @@ type RequestModel = (method:string,input:unknown,origins?:InputOrigin[],digest?:
 export type ModelProofs = ReturnType<Awaited<ReturnType<typeof buildModelBridge>>['proofs']>;
 
 async function buildModelBridge(request:RequestModel,implementationId:string,dialect:ModelDialect,
-    stats:ModelStats={requests:0,checkMs:[],contractMs:0},close=async()=>{},virtualSubDatasets?:unknown,abstractDatasetUnions?:unknown,relationPaths?:unknown){
+    stats:ModelStats={requests:0,checkMs:[],contractMs:0},close=async()=>{},virtualSubDatasets?:unknown,abstractDatasetUnions?:unknown,relationPaths?:unknown,catalog?:unknown[]){
     const expansions=new Map<string,UnionBranch[]>();
     let templates:Map<string,WireTemplate>|undefined;
     const started=performance.now();
@@ -348,6 +350,8 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
     }catch(e){await close();throw e;}
     stats.contractMs=performance.now()-started;
     const {model,codecs,resolvedVirtualSubDatasets,resolvedAbstractDatasetUnions,resolvedRelationPaths}=parsed;
+    const displayLabels=await readDisplayLabels(catalog?{labels:catalog}:undefined,model.datasets).catch(async e=>{await close();throw e});
+    if(displayLabels)model.displayLabels=displayLabels;
     function bind(plan:unknown,parameters:unknown[],total=false,bindingTypes?:string[],viewport?:import('../../dari-core/src/model.ts').ViewportSlice){
             const {checked,constants,parameterTypes}=plan as {checked:WireTemplate;constants:Map<number,unknown>;parameterTypes:Map<number,Type>};
             const bindings:any[]=[];
@@ -444,7 +448,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             return {sql,rankSql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined};
     }
     return {model,bind,stats,contract,codecs,codecModuleSource:contract.codec_module,
-        proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,expansions:[...expansions],templates:[...(templates??[])]};},
+        proofs(){return {...(displayLabels&&{displayLabels}),contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,expansions:[...expansions],templates:[...(templates??[])]};},
         startProofs(){expansions.clear();templates=new Map();},
         resetProofs(){templates=undefined;},
         checkWire(intentJson:string):WireTemplate{return request('ontology/model',{method:'transform',input:{intent:JSON.parse(intentJson),dialect}});},
@@ -464,5 +468,5 @@ export function replayModel(proofs:ModelProofs){
         const template=digest===undefined?undefined:templates.get(digest);
         if(!template)throw Error('Missing checked model template for this intent');
         return template;
-    },proofs.implementationId,proofs.dialect,undefined,undefined,proofs.virtualSubDatasets,proofs.abstractDatasetUnions,proofs.relationPaths);
+    },proofs.implementationId,proofs.dialect,undefined,undefined,proofs.virtualSubDatasets,proofs.abstractDatasetUnions,proofs.relationPaths,proofs.displayLabels);
 }

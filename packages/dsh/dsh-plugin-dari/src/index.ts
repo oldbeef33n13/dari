@@ -1,3 +1,7 @@
+import { DatabaseSync } from 'node:sqlite';
+import {resolveTopologyContext} from '@local/dari-model';
+import {createDrillRoute} from './device-drill.ts';
+import {deviceQuery,trendQuery,navigationQuery,tableQuery,snapshotProfiles,planDeviceDrill,dateRange,planTrend,planTablePage,rebindDates} from '@local/dari-model';
 // Workspace-scoped ontology: domain summary, fixed knowledge cards and DARI analysis.
 // Vocabulary assistance and standalone help manuals complement model facts.
 
@@ -51,8 +55,20 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): void {
 
   const va = createVaRuntime({ ctx, log, config });
 
-  const definitions = createTools({ knowledge, va, timeContext, log, config, attachments:()=>ctx.get('attachments'), approval:()=>ctx.get('approval'), filePolicy:()=>ctx.get('sandboxPolicy') });
+  const drillEnabled=createDrillRoute(ctx,(...a)=>definitions.drill(...a),(...a)=>definitions.view(...a));
+  const definitions = createTools({ drillEnabled, knowledge, va, timeContext, log, config, attachments:()=>ctx.get('attachments'), approval:()=>ctx.get('approval'), filePolicy:()=>ctx.get('sandboxPolicy') });
   ctx.effect(() => definitions.dispose);
+  if(definitions.objects&&!config.requireRunApproval&&!config.dari?.uqlExecutor&&ctx.get('connection')){
+    const objects=definitions.objects;
+    definitions.push(objects.tool);
+    ctx.effect(()=>ctx.on('system-prompt/assemble',async (_assembly, context, next)=>{
+      const result=await next();
+      const session=context.agent?.session;
+      if(!session||!objects.hasClick(session))return result;
+      return {...result,sections:[...result.sections,{name:'dari:selection',order:900,interpolate:false,
+        text:'本轮若指向已打开的档案，先用 dari_object_context({}) 核对选择。用户明确指定的对象优先。'}]};
+    }));
+  }
   for (const definition of guidedTools(definitions, knowledge, manuals, definitions.infoContracts)) {
     const wrapped = {
       ...definition,
@@ -97,11 +113,22 @@ if (parentPort && workerData?.dariModelWorker === true) {
         checkOnly: true,
       });
       handle ??= createServiceHandler(integration);
+      if (request.method === 'checkDrill') {
+        deviceQuery(integration, request.source, request.selection, true);
+        port.postMessage({id, result: true});
+        return;
+      }
       if (request.method !== 'check' && request.method !== 'inspect' && request.method !== 'prepare') throw Error('Invalid model worker method');
       if (request.method === 'prepare') {
         integration.bridge.startProofs();
         try {
-          await createServiceHandler(integration)({...request, method: 'check'});
+          if (request.trend) trendQuery(integration, request.trend, true, request.source);
+          else if (request.profile) navigationQuery(integration, request.profile, true, request, request.source);
+          else if (request.table) tableQuery(integration, request.source, request.table, request.page, true);
+          else if (request.selection) deviceQuery(integration, request.source, request.selection, true);
+          else await createServiceHandler(integration, undefined, undefined, undefined, undefined,
+            request.enableDrill ? snapshotProfiles : undefined)({...request, method: 'check'});
+
           port.postMessage({id, result: integration.bridge.proofs()});
         } finally {
           integration.bridge.resetProofs();
@@ -120,6 +147,16 @@ if (parentPort && workerData?.dariExecutionWorker === true) {
   const port = parentPort;
   port.on('message', async ({request}) => {
     try {
+      if (request.method === 'topologyContext') {
+        if (workerData.dialect !== 'Sqlite' || workerData.postgresEnv || workerData.uqlExecutor) throw Error('IC SQLite required');
+        const db = new DatabaseSync(request.database, {readOnly:true, allowExtension:false});
+        try {
+          db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; BEGIN');
+          const result = resolveTopologyContext(db, request.target, request.maxRows);
+          port.postMessage({result});
+        } finally { db.close(); }
+        return;
+      }
       const integration = await createIntegration({
         proofs: request.proofs,
         database: request.database,
@@ -128,7 +165,17 @@ if (parentPort && workerData?.dariExecutionWorker === true) {
         uql: await loadUqlExecutor(workerData.uqlExecutor, { model: request.model }),
       });
       try {
-        const result = await createServiceHandler(integration)(request);
+          const result = request.trend ? trendQuery(integration, request.trend, false, request.source)
+          : request.profile ? navigationQuery(integration, request.profile, false, request, request.source)
+          : request.table ? tableQuery(integration, request.source, request.table, request.page, false)
+          : request.method === 'devices' ? deviceQuery(integration, request.source, request.selection, false)
+          : await createServiceHandler(integration, request.enableDrill ? line => {
+              const plan = planDeviceDrill(line);
+              return plan && { ...plan, range: dateRange(line), sourceAt: line.sourceAt, trend: planTrend(line, plan) };
+            } : undefined, request.enableDrill ? planTablePage : undefined,
+            request.rebind ? rebindDates(request.rebind) : undefined, undefined,
+            request.enableDrill ? snapshotProfiles : undefined)(request);
+
         await integration.close();
         port.postMessage({result});
       } catch (error) {
