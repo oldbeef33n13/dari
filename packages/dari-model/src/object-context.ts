@@ -6,6 +6,22 @@ import type {Address} from './navigation-types.ts';
 import type {TopologyTarget,TopologyContext} from './topology-context.ts';
 import type {ExecutionPool} from './execution-pool.ts';
 
+// A model-generated argument is not evidence of a user selection. Only
+// the latest direct request can introduce a new numeric identifier. Prior
+// verified objects are available through the separate empty-input path.
+function requestContainsId(session:SessionLike,id:number){
+  if(!Number.isSafeInteger(session.seq)||!session.eventAt)return false;
+  for(let i=session.seq!-1;i>=0;i--){
+    const event=session.eventAt(i);
+    if(event?.type!=='user/message')continue;
+    const data=event.data;
+    if(data?.source?.kind!=='user'||!data.source.rpcId||data.source.senderSessionId)continue;
+    return data.content?.some(block=>block.type==='text'&&typeof block.text==='string'&&
+      block.text.normalize('NFKC').match(/[0-9]+(?:[.:/-][0-9]+)*/g)?.includes(String(id)))??false;
+  }
+  return false;
+}
+
 type Selection={
   target:TopologyTarget;
   origin:'profile'|'question';
@@ -19,12 +35,12 @@ const lifetime=30*60*1000;
 
 // The bounded lookup below is specific to the physical IC schema. Do not
 // bypass a scoped model, or silently reinterpret a different field mapping.
-// The pinned IC model from lab-ontology 4e72db0 omits empty scope arrays.
+// Both audited IC builds omit empty scope arrays.
 async function published(knowledge:Knowledge,entry:WorkspaceEntry){
   const {datasets}=(await knowledge.ensureIndex(entry)).knowledge;
   const matches=(key:string,source:string,columns:Record<string,string>)=>{
     const d=datasets[key], fields=d?.fields;
-    return d?.source===source&&((Array.isArray(d.scope)&&!d.scope.length)||(d.scope===undefined&&entry.modelHash==='ff9b51a12ee2572aee4ef5f94fe588fa0775045e119d826d1b2e608e053805b0'))&&isRecord(fields)&&
+    return d?.source===source&&((Array.isArray(d.scope)&&!d.scope.length)||(d.scope===undefined&&['95b532fc9088d69e95c8360a1398ddc5ad99fcd91140015072c1d4ee0d8f34d1','ff9b51a12ee2572aee4ef5f94fe588fa0775045e119d826d1b2e608e053805b0'].includes(entry.modelHash)))&&isRecord(fields)&&
       Object.entries(columns).every(([key,column])=>{
         const f=fields[key];
         return isRecord(f)&&f.column===column;
@@ -72,7 +88,7 @@ export function createObjectContext(knowledge:Knowledge,pool:Pick<ExecutionPool,
   const unavailable={status:'unavailable',note:'当前工作区无法核实对象。请核对数据源和授权，不要推测端口或对端。'};
   const tool:ToolDefinition={
     name:'dari_object_context',
-    description:'IC 只读身份核对。告警流水号查设备、端口、链路、对端时传 alarm_csn。追问“它”“这个端口”“对端”时先用空对象 {} 读取本会话最近点击或核实的对象。返回受范围限制的身份、方向和可检查的 Dari 绑定。按问题选取绑定，用 dari_check 和 dari_submit 交付，不能照抄结果或猜测唯一对端。clear=true 忘记当前对象。',
+    description:'IC 只读身份核对。仅当用户本轮明确提供告警流水号才传 alarm_csn，禁止猜测编号或填入示例值。追问“它”“这个端口”“对端”时先用空对象 {} 读取本会话最近点击或核实的对象。返回受范围限制的身份、方向和可检查的 Dari 绑定。按问题选取绑定，用 dari_check 和 dari_submit 交付，不能照抄结果或猜测唯一对端。clear=true 忘记当前对象。',
     parameters:{type:'object',properties:{alarm_csn:{type:'integer',minimum:1,description:'用户明确提供的告警流水号'},clear:{type:'boolean'}},additionalProperties:false},
     output:{schema:{type:'object',additionalProperties:true},render:(_args:unknown,value:unknown)=>[{type:'text',text:JSON.stringify(value)}]},
     async execute(args:Input,exec:ToolExec){
@@ -85,6 +101,8 @@ export function createObjectContext(knowledge:Knowledge,pool:Pick<ExecutionPool,
         throw Error('只接受用户提供的正整数告警流水号，或空对象，或 clear=true');
       if(args.clear){state.delete(session);return {status:'cleared'};}
       const explicit=args.alarm_csn!==undefined;
+      if(args.alarm_csn!==undefined&&!requestContainsId(session,args.alarm_csn))
+        return {status:'no_context',note:'本轮用户未提供这个编号。请用空参数核对已有选择，若没有则先澄清对象。'};
       if(explicit)state.delete(session);
       const entry=knowledge.ensureWorkspace(exec);
       const stamp=snapshot(entry);
@@ -93,7 +111,7 @@ export function createObjectContext(knowledge:Knowledge,pool:Pick<ExecutionPool,
          !Number.isSafeInteger(queryMaxRows)||queryMaxRows<1){state.delete(session);return unavailable;}
       const selected=explicit?undefined:current(session);
       const target:TopologyTarget|undefined=explicit?{domain:'alarm',id:String(args.alarm_csn)}:selected?.target;
-      if(!target)return {status:'no_context',note:'没有有效的已选对象。可用用户本轮或上文明确给出的告警流水号再查，否则请澄清对象。'};
+      if(!target)return {status:'no_context',note:'没有有效的已选对象。可用用户本轮明确给出的告警流水号再查，否则请澄清对象。'};
       const cursor=state.get(session)??{};
       state.set(session,cursor);
       const timeout=AbortSignal.timeout(Math.min(queryTimeoutMs,60000));

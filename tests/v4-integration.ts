@@ -184,8 +184,8 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             const db=new DatabaseSync(':memory:');
             try {
                 db.exec(`
-                    CREATE VIEW EntNetworkElementView AS SELECT 1 id, 1 projectId, NULL refParentSubnet;
-                    CREATE VIEW V_SITE AS SELECT 1 SITE_ID, 'HQ' NAME;
+                    CREATE VIEW EntNetworkElementView AS SELECT 1 id, 1 projectId, NULL refParentSubnet, 'T' tenantId;
+                    CREATE VIEW V_SITE AS SELECT 1 SITE_ID, 'T' TENANT_ID, 'HQ' NAME;
                     CREATE VIEW EnterpriseSlot AS SELECT 10 id, 1 refParentNE UNION ALL SELECT 11, 1;
                 `);
                 for (const source of [bySlot,renameRoot(bySlot)]) {

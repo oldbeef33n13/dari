@@ -37,12 +37,18 @@ try{
    return {status:target.id==='99'?'not_found':'resolved',device:{id:'d1',name:'access'}};
  }} as unknown as ExecutionPool;
  const ctx=createObjectContext(knowledge,pool);
- const a={id:'same-id'},b={id:'same-id'};
+ const direct=(text:string,kind='user')=>({type:'user/message',data:{source:{kind,rpcId:'rpc'},content:[{type:'text',text}]}});
+ const sessionWith=(...events:ReturnType<typeof direct>[])=>({id:'same-id',seq:events.length,eventAt:(i:number)=>events[i]});
+ const a=sessionWith(direct('11、99')),b=sessionWith(direct('12'));
  const call=(args:unknown={},session=a,signal?:AbortSignal)=>ctx.tool.execute(args,{agent:{session},signal}) as Promise<{status:string;origin?:string;selected?:string}>;
  assert.equal((await call()).status,'no_context');
- assert.equal((await call({alarm_csn:11},{id:'session-va-test'})).status,'unavailable');
+ assert.equal((await call({alarm_csn:11},{...a,id:'session-va-test'})).status,'unavailable');
  for(const invalid of [{alarm_csn:0},{alarm_csn:1.5},{alarm_csn:1,clear:true},{target:'injected'},null])
    await assert.rejects(call(invalid));
+ for(const other of [sessionWith(),sessionWith(direct('11'),direct('那边呢')),sessionWith(direct('111 11.2 2026-11-01'),direct('11','push-to-user'))]){
+   assert.equal((await call({alarm_csn:11},other)).status,'no_context');
+   assert.equal((await call({},other)).status,'no_context');
+ }
  assert.equal(reads.length,0);
  assert.equal((await call({alarm_csn:11})).origin,'question');
  assert.equal((await call({},b)).status,'no_context');
