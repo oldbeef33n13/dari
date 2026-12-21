@@ -1,0 +1,212 @@
+import {check,present,resolve,type CheckOptions,type ModelCheckPort,type ModelExecutionPort,type TablePreview} from '@local/dari-core';
+
+type Integration={checker:ModelCheckPort;executor:ModelExecutionPort;profileExecutor?:ModelExecutionPort;options:CheckOptions};
+type InventorySelection={domain:'device';id:string;site?:boolean;tenantInfo?:boolean;alarms?:boolean};
+type AlarmSelection={domain:'alarm';id:string};
+type ProfileDisplay={locale?:'zh-CN'|'en-US';context?:unknown;clientTimeZoneStatus?:unknown};
+export type ProfileSelection={domain:keyof typeof domains;id:string;tenant:string}|InventorySelection|AlarmSelection;
+
+// Each address comes from an authenticated detail result. Storage samples can
+// belong to either a storage array or a fibre channel switch.
+const kinds={
+ NETWORK_DEVICE:['NetworkDevice::SOURCE','id','NetworkDeviceById','device_name','manufacturer','product_name','网络设备'],
+ STORAGE_DEVICE:['StorageDevice::SOURCE','id','StorageById','name','manufacturer','product_model','存储设备'],
+ SERVER_DEVICE:['ServerDevice::SOURCE','id','ServerById','name','manufacturer','product_name','服务器'],
+ PON_DEVICE:['PonDevice::SOURCE','id','PonElementById','pon_name','manufacturer','product_name','PON 网元']
+} as const;
+const domains={
+ network:['NETWORK_DEVICE'],storage:['STORAGE_DEVICE'],
+ server:['SERVER_DEVICE'],pon:['PON_DEVICE']
+} as const;
+const ponClasses=new Map([['Onu','ONU'],['Olt','OLT'],['Spl','分光器']]);
+const statuses=new Map([['Normal','正常'],['Offline','离线'],['Alarm','告警'],['Unregistered','未上线']]);
+function label(x:unknown){
+ return typeof x==='string'&&x.trim()&&x.length<=512?x.trim():undefined;
+}
+export const resourceKinds=new Map([
+ ['NetworkDevice','网络设备'],['Server','服务器'],['Storage','存储设备'],
+ ['PonElement','PON 网元'],['Collaboration','协作设备']
+]);
+// Related IDs are consumed by the host while it mints session-bound actions.
+// They must not become visible fields in the original read-only profile.
+export type RelatedIdentity={
+ sourceField?:number;recent?:string[];
+ kind?:string;device?:string;tenant?:string;tenantName?:string;site?:string;siteName?:string;siteTenant?:string;splitter?:boolean
+};
+type Collect=(identity:RelatedIdentity)=>void;
+type DeviceScope={kind?:string;tenant?:string};
+export function alarmScope({tenant,kind}:DeviceScope,row:'r'|'events'){
+ if(kind!==undefined&&!resourceKinds.has(kind))throw Error('Invalid alarm scope');
+ return {
+
+  join:tenant?`|> connect(deny_none(a->tenant) as t)
+     |> filter(t.tenant_id == ic::TenantById(${JSON.stringify(tenant)}))`:'',
+  filter:kind?`|> filter(($.kind == ic::ResourceKind::${kind}) |> unwrap_or(False))`:''
+ };
+}
+export function inventoryProfile(backend:Integration,selection:InventorySelection,prepare:boolean,collect?:Collect,scope:DeviceScope={}){
+ const {id,site,tenantInfo,alarms}=selection;
+ if(!label(id)||scope.kind!==undefined&&!resourceKinds.has(scope.kind)||
+    Object.keys(selection).some(k=>!['domain','id','site','tenantInfo','alarms'].includes(k))||
+    [site,tenantInfo,alarms].some(value=>value!==undefined&&typeof value!=='boolean'))
+  throw Error('Invalid device address');
+ // A AbstractDevice address was proved on the visible result page. Its common
+ // identity type exists after the per-dataset cast, not on the source rows.
+ // Apply the identity filter there, before limiting the checked result.
+ const deviceId=deviceIdentity(id);
+ const withSite=collect?site!==false:site,withTenant=!!collect||tenantInfo;
+ const related=`${withSite?',site:s.site_name':''}${withTenant?',org:t.tenant_name':''}
+       ${collect&&withSite?',sid:s.site_id,site_tenant:s.tenant_id':''}${collect?',tid:t.tenant_id':''}`;
+ const source=`data lookup=query! {
+   from_union!(ic::AbstractDevice,ic::AbstractDevice::ALL as d)
+    ${scope.kind?'|> filter(d.resource_kind == ic::ResourceKind::'+scope.kind+')':''}
+    ${withSite?'|> connect(allow_none(d->site) as s)':''}
+    ${withTenant?'|> connect(allow_none(d->tenant) as t)':''}
+    |> project({id:d.device_id,name:d.name,kind:d.resource_kind,role:d.resource_class,status:d.unified_status,
+       ip:d.ip,brand:d.vendor,product:d.model${related}})
+    |> filter($.id == ${deviceId}) |> order_by(asc($.id)) |> top(2)
+  };
+  answer tree! { Answer [ Table(data=lookup,spec={columns:[$.name]}) ] };`;
+ const p=check(source,backend.checker,backend.options);
+ // The ontology resolves main_device_id through its tenant- and kind-scoped
+ // main-device relations, excluding ambiguous serials. Do not compare MEDN,
+ // a display name or any identifier supplied by the browser.
+ const scoped=alarmScope(scope,'events');
+ const current=alarms?check(`data latest=query! {
+   from(ic::CurrentAlarm::SOURCE as a) ${scoped.join} |> project({id:a.main_device_id,kind:a.reported_resource_kind,
+       alarm:a.alarm_name,at:a.alarm_occur_utc_raw,csn:a.alarm_csn})
+    |> filter(($.id == ${deviceId}) |> unwrap_or(False)) ${scoped.filter}
+     |> order_by(desc($.at),desc($.csn)) |> truncate(3)
+  };
+  answer tree! { Answer [ Table(data=latest,spec={columns:[$.alarm]}) ] };`,
+  backend.checker,backend.options):undefined;
+ if(prepare)return;
+ const rows=resolve(p,{},{model:backend.profileExecutor??backend.executor,contextContractId:backend.options.contextContractId}).values.lookup;
+ if(!Array.isArray(rows)||rows.length!==1||rows[0].id!==id)throw Error('No unique device');
+ const r=rows[0],fields=p.bindings.get('lookup')!.result!.element.fields!;
+ const tag=(key:string)=>{
+  const value=r[key]!=null?present(fields[key]).codec?.encode(r[key])??r[key]:undefined;
+  return typeof value==='string'?value:'';
+ };
+ // ALL includes passive splitters. They have an inventory address but no KPI action.
+ const kindTag=tag('kind'),splitter=kindTag==='PonElement'&&tag('role')==='PonSplitter';
+ if(scope.kind!==undefined&&scope.kind!==kindTag)throw Error('Device identity mismatch');
+ const title=label(r.name)??(collect?'未命名设备':undefined),kind=splitter?'PON 分光器':resourceKinds.get(kindTag);
+ if(!title||!kind)throw Error('Unknown device');
+ collect?.({kind:kindTag,tenant:r.tid,tenantName:r.org,site:r.sid,siteName:r.site,siteTenant:r.site_tenant,splitter});
+ const showSite=site&&(!collect||!r.tid||r.tid===r.site_tenant);
+ const pairs=[['类型',kind],['状态',statuses.get(tag('status'))],['IP 地址',r.ip],
+  ['所属站点',showSite?r.site:undefined],['所属租户',tenantInfo?r.org:undefined],['厂商',r.brand],['型号',r.product]];
+ if(current){
+  let total=-1;
+  const events=resolve(current,{},{model:backend.profileExecutor??backend.executor,contextContractId:backend.options.contextContractId,
+   onTable:table=>{total=table.total;}}).values.latest;
+  const kindField=current.bindings.get('latest')!.result!.element.fields!.kind;
+  if(!Array.isArray(events)||!Number.isSafeInteger(total)||total<0||events.length!==Math.min(total,3)||
+     events.some(event=>event.id!==id||event.kind==null||present(kindField).codec?.encode(event.kind)!==kindTag))
+   throw Error('Alarm identity mismatch');
+  collect?.({recent:events.map(e=>String(e.csn))});
+  pairs.push(['当前告警总数',String(total)]);
+  for(const [i,event] of events.entries())pairs.push(['最近告警 '+(i+1),label(event.alarm)??'未命名']);
+ }
+ return {title,fields:pairs.flatMap(([key,value])=>label(value)?[{label:key,value:label(value)!}]:[])};
+}
+export function alarmProfile(backend:Integration,selection:AlarmSelection,prepare:boolean,display:ProfileDisplay,collect?:Collect){
+ // A repeated alarm name identifies no single occurrence. Recheck the exact
+ // CSN carried by the server action and reject missing or duplicate rows.
+ const csn=Number(selection.id);
+ if(!Number.isSafeInteger(csn)||String(csn)!==selection.id||Object.keys(selection).some(k=>k!=='domain'&&k!=='id'))
+  throw Error('Invalid alarm address');
+ const source=`data lookup=query! {
+   from(ic::CurrentAlarm::SOURCE as a) |> filter(a.alarm_csn == ${csn})
+      ${collect?'|> connect(allow_none(a->referenced_site) as s) |> connect(allow_none(a->tenant) as t)':''}
+      |> project({csn:a.alarm_csn,name:a.alarm_name,severity:a.alarm_severity,
+         src:a.alarm_source_name,obj:a.managed_object_name,kind:a.reported_resource_kind,
+         ${collect?'device:a.main_device_id,sid:s.site_id,site:s.site_name,site_tenant:s.tenant_id,tid:t.tenant_id,org:t.tenant_name,owner:a.alarm_tenant_id,':''}
+         first:a.alarm_occur_utc_raw,latest:a.latest_occur_utc,
+         acked:a.acked,cleared:a.alarm_cleared,location:a.location,cause:a.probable_cause})
+    |> order_by(asc($.csn)) |> top(2)
+  };
+  answer tree! { Answer [ Table(data=lookup,spec={
+   columns:[$.csn,$.severity,$.src,$.obj,$.kind,$.first,$.latest,$.acked,$.cleared,$.location,$.cause]
+  }) ] };`;
+ const p=check(source,backend.checker,backend.options);
+ if(prepare)return;
+ // Reuse table presentation so enum labels, nullable times and the viewer's
+ // time zone stay consistent with the originating results.
+ const {locale,context,clientTimeZoneStatus}=display;
+ let preview:TablePreview|undefined;
+ const rows=resolve(p,{},{model:backend.profileExecutor??backend.executor,contextContractId:backend.options.contextContractId,
+  locale,context,clientTimeZoneStatus,onTable:table=>{preview=table.preview;}}).values.lookup;
+ if(!Array.isArray(rows)||rows.length!==1||rows[0].csn!==csn||preview?.rows.length!==1)
+  throw Error('No unique alarm');
+ const title=label(rows[0].name)??(collect?'未命名告警':undefined);
+ if(!title)throw Error('Unknown alarm');
+ if(collect){
+  const r=rows[0],kindField=p.bindings.get('lookup')!.result!.element.fields!.kind;
+  const kind=r.kind!=null?present(kindField).codec?.encode(r.kind):undefined;
+  collect({device:r.device,kind:typeof kind==='string'?kind:undefined,site:r.sid,siteName:r.site,
+   siteTenant:r.site_tenant,tenant:r.owner,tenantName:r.tid===r.owner?r.org:undefined});
+ }
+ const fallback:Record<string,string>=locale==='en-US'?
+  {src:'Alarm source',acked:'Acknowledgment status',cause:'Possible cause'}:
+  {src:'告警来源',acked:'确认状态',cause:'可能原因'};
+ // CSN and severity precede the source. Missing values are omitted in
+ // exactly the same order as in the display below.
+ const {headers}=preview;
+ if(collect&&label(preview.rows[0][2]))collect({sourceField:preview.rows[0].slice(0,2).filter(label).length});
+ const fields=preview.rows[0].flatMap((text,index)=>{
+  const key=headers[index].replace(/ [↑↓]$/u,''),value=label(text);
+  return value?[{label:fallback[key]??key,value}]:[];
+ });
+ return {title,fields};
+}
+export function profileQuery(backend:Integration,selection:ProfileSelection,prepare:boolean,display:ProfileDisplay={}){
+ if(selection.domain==='alarm')return alarmProfile(backend,selection,prepare,display);
+ if(selection.domain==='device')return inventoryProfile(backend,selection,prepare);
+ const {id,tenant,domain}=selection;
+ if(!label(id)||!label(tenant)||typeof domain!=='string'||!Object.hasOwn(domains,domain))throw Error('Invalid device address');
+ const matches=[];
+ for(const dataset of domains[domain]){
+  const [symbol,key,ctor,name,brand,product,kind]=kinds[dataset];
+  const server=dataset==='SERVER_DEVICE';
+  const extra=server?'ip:k.ip_address,location:k.location,bios:k.bios_version':
+   dataset==='STORAGE_DEVICE'?'role:k.device_type,location:k.location,os:k.ne_os_version':
+   dataset==='PON_DEVICE'?'ip:k.ip_address,os:k.ne_os_version,role:k.pon_class':'location:k.location,os:k.ne_os_version';
+  // SERVER_DEVICE publishes ServerById on its projection. Apply the typed
+  // equality to that checked output before limiting duplicate detection.
+  const identity=`ic::${ctor}(${JSON.stringify(id)})`;
+  // Constant field list, typed literal values and mandatory tenant relation.
+  const source=`data lookup=query! {
+    from(ic::${symbol} as k)
+      |> connect(deny_none(k->tenant) as t)
+      ${server?'':`|> filter(k.${key} == ${identity})`}
+      |> filter(t.tenant_id == ic::TenantById(${JSON.stringify(tenant)}))
+      |> project({id:k.${key},name:k.${name},brand:k.${brand},product:k.${product},
+                   ${extra},version:k.version,status:k.unified_status,
+                   org_id:t.tenant_id,org:t.tenant_name})
+    ${server?`|> filter($.id == ${identity})`:''} |> order_by(asc($.id)) |> top(2)
+   };
+   answer tree! { Answer [ Table(data=lookup) ] };`;
+  const p=check(source,backend.checker,backend.options);
+  if(prepare)continue;
+  const rows=resolve(p,{},{model:backend.profileExecutor??backend.executor,contextContractId:backend.options.contextContractId}).values.lookup;
+  if(!Array.isArray(rows)||rows.length>1)throw Error('Ambiguous device');
+  if(!rows.length)continue;
+  const r=rows[0];
+  if(r.id!==id||r.org_id!==tenant)throw Error('Device identity mismatch');
+  const fields=p.bindings.get('lookup')!.result!.element.fields!;
+  const status=r.status!=null?present(fields.status).codec?.encode(r.status):undefined;
+  const role=r.role!=null?present(fields.role).codec?.encode(r.role):undefined;
+  const pairs=[['类型',role==='FcSwitch'?'光纤交换机':kind],['设备编号',id],['状态',typeof status==='string'?statuses.get(status):undefined],
+   ['设备分类',typeof role==='string'?ponClasses.get(role):undefined],['IP 地址',r.ip],
+   ['所属租户',r.org],['厂商',r.brand],['型号',r.product],['位置',r.location],['版本',r.version],['BIOS 版本',r.bios]];
+  if(label(r.version)!==label(r.os))pairs.push(['系统版本',r.os]);
+  matches.push({title:label(r.name)??id,fields:pairs.flatMap(([key,value])=>label(value)?[{label:key,value:label(value)!}]:[])});
+ }
+ if(prepare)return;
+ if(matches.length!==1)throw Error('No unique device');
+ return matches[0];
+}
+
+export function deviceIdentity(id:string){return `ic::DeviceById(${JSON.stringify(id)})`;}
