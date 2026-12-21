@@ -218,6 +218,22 @@ test('table preserves narrative, total count preview and original on ambiguous d
   repeated.dispose();
 });
 
+test('viewport table preserves narrative, total count preview and original on ambiguous delivery', async () => {
+  const original = '**表 1：Table**\n\n共 10046 条，展示前 20 条\n\n| 告警 |\n| --- |\n| 测试 |';
+  const json = JSON.stringify({ version: 1, deliveryId: 'run', table: { id: 'table_1', original } });
+  const text = before + '\n\n' + original + '\n\n\n' + after;
+  const ui = client({ text, json });
+  await ui.flush();
+  ui.status('ready');
+  assert.deepEqual(ui.markdown, [before, original, after]);
+  assert.equal(ui.originalLink, '查看原表');
+  ui.dispose();
+  const repeated = client({ text: text + '\n\n' + original, json });
+  await repeated.flush();
+  assert.equal(repeated.mounts.length, 0);
+  repeated.dispose();
+});
+
 test('inline and file attachments still render without a renderer', async () => {
   const inline = client({ message: { kind: 'push-to-user', label: 'test' } });
   assert.equal(inline.requests.length, 0);

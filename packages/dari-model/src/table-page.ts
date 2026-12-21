@@ -31,6 +31,7 @@ export type TablePlan=Omit<TableSource,'binding'|'ordinal'|'preview'|'serverPage
 export type TableBlock=Pick<TableSource,'ordinal'|'preview'|'original'|'total'>&{plan?:TablePlan;profiles?:TableProfiles};
 type OffsetRead=(offset:number,includeTotal?:boolean)=>RemoteResult;
 type Backend={checker:ModelCheckPort;executor:ModelExecutionPort;options:CheckOptions;
+ snapshot?:<T>(read:()=>T)=>T;
  scanOffsets?:(plan:unknown,parameters:unknown[],consume:(read:OffsetRead)=>void,deviceKindIndex?:number)=>void;
  readOffset:(plan:unknown,parameters:unknown[],offset:number,includeTotal?:boolean,deviceKindIndex?:number)=>RemoteResult};
 
@@ -114,9 +115,19 @@ function filterIntent(q:IntentType,filter:TableCondition,parameters:unknown[]):I
  return {...q,steps:steps.map((step,i)=>({...step,id:'step_'+i}))};
 }
 
+// Native fit_to_view may end an aggregate, identity join or device union.
+// Replay the original checked viewport for visible cells only. Never add
+// a projection, category predicate or profile lookup to these result sets.
+function orderedViewport(binding?:Binding){
+ const q=binding?.intent;
+ if(!q||!binding?.viewport||!binding.includeTotal||binding.pivot||binding.result?.container!=='viewport'||
+    q.steps.at(-1)?.kind!=='viewport'||!q.steps.some(s=>s.kind==='order_by'))return;
+ return q;
+}
+
 export function planTablePage(source:TableSource,allowSmall=false):TablePlan|undefined{
  const {binding,name,parameters,spec,total,original,locale,alternateSpec,scales}=source;
- if(source.serverPage===false||!Number.isSafeInteger(total)||total<1||(!allowSmall&&total<=PAGE_SIZE)||!original||!pageIntent(binding))return;
+ if(source.serverPage===false||!Number.isSafeInteger(total)||total<1||(!allowSmall&&total<=PAGE_SIZE)||!original||(!pageIntent(binding)&&!orderedViewport(binding)))return;
  return {name,parameters,spec,total,original,...(total<=PAGE_SIZE&&{allowSmall:true as const}),
   ...(scales?{scales}:{}),...(locale&&alternateSpec?{locale,alternateSpec}:{})};
 }
@@ -128,25 +139,28 @@ export function tableQuery(integration:Backend,source:string,plan:TablePlan,page
  const {size=PAGE_SIZE,sort,columnFilters,facet,language}=plan;
  if(!validTableOptions({size,sort,columnFilters,facet,language}))throw Error('Invalid table options');
  const scan=!!(search||sort?.length||columnFilters?.length||facet);
- const batchSize=scan?MAX_RESULT_ROWS:size;
+
  const parameters=[...plan.parameters];
  if(!Number.isSafeInteger(plan.total)||plan.total<1||(!plan.allowSmall&&plan.total<=PAGE_SIZE)||
     !Number.isSafeInteger(page)||page<0||page>=Math.ceil(plan.total/size))
   throw Error('Invalid table page');
  const {checker,executor,options}=integration;
- const binding=check(source,checker,options).bindings.get(name),base=pageIntent(binding,batchSize);
- if(!binding?.result||!base||binding.parameters?.length!==parameters.length)throw Error('Table source changed');
- const {deviceBase}=base;
+ const binding=check(source,checker,options).bindings.get(name),base=pageIntent(binding,scan?MAX_RESULT_ROWS:size);
+ const viewport=base?undefined:orderedViewport(binding);
+ const batchSize=scan?Math.min(MAX_RESULT_ROWS,viewport?binding!.viewport!.max_limit:MAX_RESULT_ROWS):size;
+ if(!binding?.result||(!base&&!viewport)||binding.parameters?.length!==parameters.length)throw Error('Table source changed');
+ const deviceBase=base?.deviceBase??false;
+ if(viewport&&filter!==undefined)throw Error('Invalid viewport filter');
  if(deviceBase&&filter!==undefined)throw Error('Invalid union filter');
  const conditions=filter===undefined?[]:Array.isArray(filter)?filter:[filter];
  if((filter!==undefined&&!conditions.length)||conditions.length>16||conditions.some(f=>!f?.member))
   throw Error('Invalid table filter');
  // One selection per dimension. Preserve every independently selected dimension.
  const facets=new Map(conditions.map(c=>[c.member,c]));
- let intent=base.intent;
+ let intent=base?.intent??viewport!;
  for(const condition of facets.values())intent=filterIntent(intent,condition,parameters);
  const keys=(spec.columns as string[]|undefined)??Object.keys(binding.result.element.fields!);
- const profiles=(plan.internalProfiles||plan.internalDevices)&&!facet?profileProjection(intent,keys,deviceBase,checker):undefined;
+ const profiles=!viewport&&(plan.internalProfiles||plan.internalDevices)&&!facet?profileProjection(intent,keys,deviceBase,checker):undefined;
  if(profiles)intent=profiles.intent;
  const encoded=encodeIntent(intent,undefined,checker.supportsLiteralFalse);
  const expected=proofTarget(intent,checker.contractId,encoded);
@@ -154,7 +168,8 @@ export function tableQuery(integration:Backend,source:string,plan:TablePlan,page
  verifyReceipt(shape.receipt,expected);
  const fields=deviceBase?unionResultFields(binding,shape.element):
   originalFields(shape.element,binding.result.element,profiles?.hidden??[]);
- if(shape.container!=='table'||shape.maxRows!==batchSize||shape.pivot||(filter&&!shape.hasTotal)||!fields)
+ if((viewport?shape.container!=='viewport'||!shape.viewport||batchSize>shape.viewport.max_limit||!shape.hasTotal:
+     shape.container!=='table'||shape.maxRows!==batchSize)||shape.pivot||(filter&&!shape.hasTotal)||!fields)
   throw Error('Unexpected table query result');
  // The rechecked query has the original member types. Reapply authored
  // scales only to the presentation copy, just as the compiler does.
@@ -219,8 +234,9 @@ export function tableQuery(integration:Backend,source:string,plan:TablePlan,page
    const result=read(offset,withCount);
    if(withCount)count=result.total!;
    if(!Number.isSafeInteger(count)||count<0||count>plan.total||start>0&&start>=count)throw Error('Invalid table page');
-   if(result.max_rows!==batchSize||result.pivot||result.rows.length!==Math.min(batchSize,count-offset))throw Error('Invalid table query page');
-   const decoded=decodeTableRows(name,shape.element.fields!,batchSize,result);
+   const bound=viewport?shape.viewport!.max_limit:batchSize;
+   if(result.max_rows!==bound||result.pivot||result.rows.length!==Math.min(batchSize,count-offset))throw Error('Invalid table query page');
+   const decoded=decodeTableRows(name,shape.element.fields!,bound,result);
    if(!scan){
     output.total=count;
     decoded.forEach(append);
@@ -247,7 +263,11 @@ export function tableQuery(integration:Backend,source:string,plan:TablePlan,page
   }while(offset<count);
  }
  const tie=deviceBase&&(intentInputs(intent)?.length??0)>1?unionKindIndex(shape.element):undefined;
- if(scan&&integration.scanOffsets)integration.scanOffsets(shape.plan,parameters,collect,tie);
+ if(viewport){
+  const run=()=>collect(offset=>executor.execute(shape.plan,parameters,false,{limit:batchSize,offset}));
+  if(integration.snapshot)integration.snapshot(run);
+  else run();
+ }else if(scan&&integration.scanOffsets)integration.scanOffsets(shape.plan,parameters,collect,tie);
  else collect((offset,withCount)=>integration.readOffset(shape.plan,parameters,offset,withCount,tie));
  if(start&&start>=output.total)throw Error('Invalid table page');
  if(sort?.length){

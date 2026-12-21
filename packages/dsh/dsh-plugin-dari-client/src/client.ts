@@ -126,7 +126,7 @@ loader.load({
 
     function locateTable(text: string, id: string, original: string) {
       if (typeof original !== "string") return;
-      const heading = /^\*\*表 ([1-9]\d*)(?:：[^\r\n]*)?\*\*\n\n(?:共 \d+ 条(?:，展示 \d+ 条)?\n\n)?/.exec(original);
+      const heading = /^\*\*表 ([1-9]\d*)(?:：[^\r\n]*)?\*\*\n\n(?:共 \d+ 条(?:，展示(?:前)? \d+ 条)?\n\n)?/.exec(original);
       if (!heading || id !== "table_" + heading[1]) return;
       const rows = original.slice(heading[0].length).replace(/\n\n无数据$/, "").split("\n");
       if (rows.length < 2 || rows.some(row => !row.startsWith("|") || !row.endsWith("|"))) return;
